@@ -1,0 +1,6 @@
+node_modules
+dist
+load-tests
+src/tests
+src/scripts
+*.log
