@@ -32,6 +32,16 @@ app.use(requestContextMiddleware);
 // Mount routes
 app.use("/api", routes);
 
+// Root info route
+app.get("/", (_req, res) => {
+  res.status(200).json({
+    success: true,
+    service: "ShopWave API",
+    health: "/api/health",
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // Direct readiness check
 app.get("/health", async (_req, res) => {
   try {
