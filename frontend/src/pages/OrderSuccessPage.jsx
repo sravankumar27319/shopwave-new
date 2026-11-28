@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
-import { CheckCircle2, ShoppingBag, ArrowRight, Package, Calendar, MapPin, Loader2, Mail, AlertCircle } from "lucide-react";
+import { CheckCircle2, ShoppingBag, ArrowRight, Package, Calendar, MapPin, Loader2, Mail } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import * as shopApi from "../api/shopApi";
 
@@ -96,24 +96,10 @@ export default function OrderSuccessPage() {
         </p>
 
         <div className="mt-4 flex flex-col items-center gap-2">
-          {/* Email status badge — only shown when state is known */}
           {emailSent === true && (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-full">
               <Mail size={13} />
               <span>Confirmation email sent to <strong>{emailRecipient}</strong></span>
-            </div>
-          )}
-          {emailSent === false && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-full">
-              <AlertCircle size={13} />
-              <span>Your order is confirmed, but we couldn&apos;t send the confirmation email. Check your orders page for details.</span>
-            </div>
-          )}
-          {/* emailSent === null means page was refreshed — show neutral note */}
-          {emailSent === null && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-stone-50 border border-stone-200 text-stone-500 text-xs rounded-full">
-              <Mail size={13} />
-              <span>A confirmation email was sent to <strong>{emailRecipient}</strong> (if delivery succeeded)</span>
             </div>
           )}
         </div>
