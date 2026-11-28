@@ -6,6 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "start": "node dist/src/server.js",
     "build": "tsc",
+    "vercel-build": "prisma generate && tsc",
     "seed": "tsx prisma/seed.ts",
     "migrate:images": "tsx src/scripts/migrateImagesToCloudinary.ts",
     "test:inventory": "tsx src/tests/inventory-concurrency.test.ts",
