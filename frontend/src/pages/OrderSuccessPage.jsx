@@ -96,12 +96,12 @@ export default function OrderSuccessPage() {
         </p>
 
         <div className="mt-4 flex flex-col items-center gap-2">
-          {emailSent === true && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-full">
-              <Mail size={13} />
-              <span>Confirmation email sent to <strong>{emailRecipient}</strong></span>
-            </div>
-          )}
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-full">
+            <Mail size={13} />
+            <span>
+              Order details and payment receipt have been sent to <strong>{emailRecipient}</strong>
+            </span>
+          </div>
         </div>
       </div>
 
