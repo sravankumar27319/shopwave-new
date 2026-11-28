@@ -12,10 +12,15 @@ import {
 
 const app = express();
 
+const allowedOrigins = String(config.corsOrigin || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 app.use(helmet());
 app.use(
   cors({
-    origin: config.corsOrigin,
+    origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
     credentials: true,
   })
 );
