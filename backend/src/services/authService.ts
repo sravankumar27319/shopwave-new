@@ -104,18 +104,23 @@ export async function registerUser(data: {
     },
   });
 
-  const storeUrl = process.env["CORS_ORIGIN"] || "http://localhost:5173";
+  const storeUrl = (process.env["CORS_ORIGIN"] || "http://localhost:5173")
+    .split(",")[0]!
+    .trim()
+    .replace(/\/+$/, "");
   const verificationToken = generateEmailVerificationToken(user.id, user.email);
   const verificationUrl = `${storeUrl}/verify-email?token=${encodeURIComponent(verificationToken)}`;
 
-  // Non-blocking welcome + verification email
-  emailService
-    .sendWelcomeEmail({
+  // Await email inside try/catch so serverless functions don't freeze before SMTP finishes
+  try {
+    await emailService.sendWelcomeEmail({
       customerName: user.name,
       customerEmail: user.email,
       verificationUrl,
-    })
-    .catch(() => {});
+    });
+  } catch {
+    // Non-blocking: registration still succeeds if SMTP fails
+  }
 
   return { safeUser, accessToken, rawRefreshToken };
 }
