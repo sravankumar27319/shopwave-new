@@ -67,7 +67,7 @@ export function setRefreshTokenCookie(res: Response, token: string): void {
   res.cookie("refreshToken", token, {
     httpOnly: true,
     secure: config.nodeEnv === "production",
-    sameSite: config.nodeEnv === "production" ? "strict" : "lax",
+    sameSite: config.nodeEnv === "production" ? "none" : "lax",
     maxAge: config.refreshCookieMaxAge,
     path: "/",
   });
@@ -80,7 +80,7 @@ export function clearRefreshTokenCookie(res: Response): void {
   res.clearCookie("refreshToken", {
     httpOnly: true,
     secure: config.nodeEnv === "production",
-    sameSite: config.nodeEnv === "production" ? "strict" : "lax",
+    sameSite: config.nodeEnv === "production" ? "none" : "lax",
     path: "/",
   });
 }
