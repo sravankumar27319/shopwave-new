@@ -20,10 +20,13 @@ class PaymentProviderRegistry {
   }
 
   public getProvider(name?: string): PaymentProvider {
+    const hasRazorpayKeys = Boolean(
+      process.env["RAZORPAY_KEY_ID"] && process.env["RAZORPAY_KEY_SECRET"]
+    );
     const providerName = (
       name ||
       process.env["PAYMENT_PROVIDER"] ||
-      "mock"
+      (hasRazorpayKeys ? "razorpay" : "mock")
     ).toLowerCase();
 
     if (
