@@ -1,10 +1,14 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import morgan from "morgan";
 import config from "./config/index.js";
+import prisma from "./config/prisma.js";
 import routes from "./routes/index.js";
-import { notFoundHandler, errorHandler } from "./middleware/index.js";
+import {
+  requestContextMiddleware,
+  notFoundHandler,
+  errorHandler,
+} from "./middleware/index.js";
 
 const app = express();
 
@@ -15,15 +19,36 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
-app.use(morgan(config.nodeEnv === "development" ? "dev" : "combined"));
+app.use(
+  express.json({
+    limit: "1mb",
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
+app.use(requestContextMiddleware);
 
 // Mount routes
 app.use("/api", routes);
 
-// Direct health check
-app.get("/health", (_req, res) => {
-  res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+// Direct readiness check
+app.get("/health", async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.status(200).json({
+      status: "ok",
+      database: "connected",
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  } catch {
+    res.status(503).json({
+      status: "degraded",
+      database: "disconnected",
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 // 404 & error handlers

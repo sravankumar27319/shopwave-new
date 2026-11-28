@@ -1,9 +1,12 @@
 import bcrypt from "bcryptjs";
 import prisma from "../config/prisma.js";
+import emailService from "../email/email.service.js";
 import { AppError } from "../utils/AppError.js";
 import {
   generateAccessToken,
   generateRefreshToken,
+  generateEmailVerificationToken,
+  verifyEmailVerificationToken,
   hashToken,
 } from "../utils/tokenUtils.js";
 
@@ -12,6 +15,7 @@ export interface SafeUser {
   name: string;
   email: string;
   role: string;
+  emailVerified: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -21,6 +25,7 @@ export function toSafeUser(user: {
   name: string;
   email: string;
   role: string;
+  emailVerified?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }): SafeUser {
@@ -29,6 +34,7 @@ export function toSafeUser(user: {
     name: user.name,
     email: user.email,
     role: user.role,
+    emailVerified: Boolean(user.emailVerified),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -98,6 +104,19 @@ export async function registerUser(data: {
     },
   });
 
+  const storeUrl = process.env["CORS_ORIGIN"] || "http://localhost:5173";
+  const verificationToken = generateEmailVerificationToken(user.id, user.email);
+  const verificationUrl = `${storeUrl}/verify-email?token=${encodeURIComponent(verificationToken)}`;
+
+  // Non-blocking welcome + verification email
+  emailService
+    .sendWelcomeEmail({
+      customerName: user.name,
+      customerEmail: user.email,
+      verificationUrl,
+    })
+    .catch(() => {});
+
   return { safeUser, accessToken, rawRefreshToken };
 }
 
@@ -116,6 +135,10 @@ export async function loginUser(data: { email: string; password: string }) {
   const isMatch = await bcrypt.compare(data.password, user.passwordHash);
   if (!isMatch) {
     throw new AppError("Invalid email or password", 401);
+  }
+
+  if (user.isSuspended) {
+    throw new AppError("Your account has been suspended. Please contact support.", 403);
   }
 
   const safeUser = toSafeUser(user);
@@ -156,6 +179,10 @@ export async function refreshSession(rawRefreshToken?: string | null) {
 
   if (!existingToken || existingToken.revoked || existingToken.expiresAt < new Date()) {
     throw new AppError("Invalid or expired refresh token", 401);
+  }
+
+  if (existingToken.user.isSuspended) {
+    throw new AppError("Your account has been suspended. Please contact support.", 403);
   }
 
   // Revoke old refresh token (token rotation)
@@ -207,4 +234,64 @@ export async function getCurrentUser(userId: string) {
     throw new AppError("User not found", 404);
   }
   return toSafeUser(user);
+}
+
+export async function verifyEmailToken(token: string) {
+  if (!token) {
+    throw new AppError("Verification token is required", 400);
+  }
+
+  let payload;
+  try {
+    payload = verifyEmailVerificationToken(token);
+  } catch {
+    throw new AppError("Invalid or expired verification link", 400);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: payload.sub },
+  });
+
+  if (!user || user.email.toLowerCase() !== payload.email.toLowerCase()) {
+    throw new AppError("Invalid verification token", 400);
+  }
+
+  if (user.emailVerified) {
+    return { user: toSafeUser(user), alreadyVerified: true };
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: user.id },
+    data: { emailVerified: true },
+  });
+
+  return { user: toSafeUser(updated), alreadyVerified: false };
+}
+
+export async function resendVerificationEmail(userId: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+  });
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+  if (user.emailVerified) {
+    return { emailSent: true, alreadyVerified: true };
+  }
+
+  const storeUrl = process.env["CORS_ORIGIN"] || "http://localhost:5173";
+  const verificationToken = generateEmailVerificationToken(user.id, user.email);
+  const verificationUrl = `${storeUrl}/verify-email?token=${encodeURIComponent(verificationToken)}`;
+
+  const res = await emailService.sendWelcomeEmail({
+    customerName: user.name,
+    customerEmail: user.email,
+    verificationUrl,
+  });
+
+  return {
+    emailSent: res.success,
+    alreadyVerified: false,
+    ...(res.error ? { error: res.error } : {}),
+  };
 }

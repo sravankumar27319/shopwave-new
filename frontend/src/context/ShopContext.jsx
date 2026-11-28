@@ -1,7 +1,21 @@
-import { createContext, useContext, useReducer } from "react";
+import { createContext, useContext, useReducer, useEffect } from "react";
 
 const CartContext = createContext(null);
 const WishlistContext = createContext(null);
+
+const CART_STORAGE_KEY = "shopwave_cart";
+const WISHLIST_STORAGE_KEY = "shopwave_wishlist";
+
+function loadStoredArray(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function cartReducer(state, action) {
   switch (action.type) {
@@ -46,7 +60,16 @@ function wishlistReducer(state, action) {
 }
 
 export function CartProvider({ children }) {
-  const [cart, dispatch] = useReducer(cartReducer, []);
+  const [cart, dispatch] = useReducer(cartReducer, [], () => loadStoredArray(CART_STORAGE_KEY));
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cart]);
+
   return (
     <CartContext.Provider value={{ cart, dispatch }}>
       {children}
@@ -55,7 +78,18 @@ export function CartProvider({ children }) {
 }
 
 export function WishlistProvider({ children }) {
-  const [wishlist, dispatch] = useReducer(wishlistReducer, []);
+  const [wishlist, dispatch] = useReducer(wishlistReducer, [], () =>
+    loadStoredArray(WISHLIST_STORAGE_KEY)
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(wishlist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [wishlist]);
+
   return (
     <WishlistContext.Provider value={{ wishlist, dispatch }}>
       {children}

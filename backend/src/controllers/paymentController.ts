@@ -114,13 +114,17 @@ export async function webhookHandler(
 ): Promise<void> {
   try {
     const signature =
+      (req.headers["x-razorpay-signature"] as string) ||
       (req.headers["x-signature"] as string) ||
       (req.headers["stripe-signature"] as string) ||
       (req.headers["razorpay-signature"] as string) ||
       (req.headers["signature"] as string) ||
       "";
 
-    const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+    const rawBody = (req as any).rawBody as Buffer | string | undefined;
+    if (!rawBody) {
+      throw new AppError("Raw request body is required for webhook signature verification", 400);
+    }
     const result = await handleWebhook(rawBody, signature, req.body);
 
     res.status(200).json({

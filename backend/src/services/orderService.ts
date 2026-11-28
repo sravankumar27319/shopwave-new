@@ -1,8 +1,15 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
+import config from "../config/index.js";
 import { AppError } from "../utils/AppError.js";
 import { logger } from "../utils/logger.js";
 import emailService from "../email/email.service.js";
+import {
+  releaseExpiredReservations,
+  reserveStockForOrder,
+  restoreStockForOrder,
+} from "./inventoryService.js";
+import { processRefund } from "../payments/payment.service.js";
 
 function generateOrderNumber(): string {
   const timestamp = Date.now().toString(36).toUpperCase();
@@ -12,15 +19,38 @@ function generateOrderNumber(): string {
 
 export interface CheckoutData {
   addressId: string;
+  idempotencyKey?: string | undefined;
+  discountCode?: string | undefined;
   items?: { productId: string; quantity: number }[] | undefined;
 }
 
+const FREE_SHIPPING_THRESHOLD = 999;
 const SHIPPING_AMOUNT = 99;
 const TAX_RATE = 0.05;
+const PROMO_CODES: Record<string, number> = {
+  WAVE10: 0.1,
+};
 
 const CANCELABLE_STATUSES = ["PENDING", "CONFIRMED"] as const;
 
 export async function createOrder(userId: string, data: CheckoutData) {
+  // Idempotency check: return existing order if this checkout key was already processed
+  if (data.idempotencyKey) {
+    const existingOrder = await prisma.order.findUnique({
+      where: { idempotencyKey: data.idempotencyKey },
+      include: { items: true, payment: true, address: true, user: true },
+    });
+    if (existingOrder) {
+      if (existingOrder.userId !== userId) {
+        throw new AppError("Invalid idempotency key", 409);
+      }
+      return formatOrder(existingOrder);
+    }
+  }
+
+  // Reclaim expired reservations before validating stock
+  await releaseExpiredReservations().catch(() => {});
+
   const address = await prisma.address.findUnique({ where: { id: data.addressId } });
   if (!address || address.userId !== userId) {
     throw new AppError("Invalid delivery address", 400);
@@ -60,6 +90,12 @@ export async function createOrder(userId: string, data: CheckoutData) {
       ],
       isActive: true,
     },
+    include: {
+      images: {
+        take: 1,
+        orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
+      },
+    },
   });
 
   const productMap = new Map<string, typeof products[0]>();
@@ -71,6 +107,8 @@ export async function createOrder(userId: string, data: CheckoutData) {
   const lineItems: {
     productId: string;
     productName: string;
+    sku: string;
+    imageUrl: string | null;
     unitPrice: number;
     quantity: number;
     subtotal: number;
@@ -85,54 +123,72 @@ export async function createOrder(userId: string, data: CheckoutData) {
       throw new AppError(`Insufficient stock for "${product.name}" (Available: ${product.stock})`, 400);
     }
 
-    const unitPrice = Number(product.price);
-    const subtotal = unitPrice * item.quantity;
+    const unitPricePaise = Math.round(Number(product.price) * 100);
+    const subtotalPaise = unitPricePaise * item.quantity;
     lineItems.push({
       productId: product.id,
       productName: product.name,
-      unitPrice,
+      sku: product.sku,
+      imageUrl: product.images[0]?.imageUrl ?? null,
+      unitPrice: unitPricePaise / 100,
       quantity: item.quantity,
-      subtotal,
+      subtotal: subtotalPaise / 100,
     });
   }
 
-  const subtotal = lineItems.reduce((acc, item) => acc + item.subtotal, 0);
-  const shippingAmount = SHIPPING_AMOUNT;
-  const taxAmount = Math.round(subtotal * TAX_RATE * 100) / 100;
-  const totalAmount = subtotal + shippingAmount + taxAmount;
+  const subtotalPaise = lineItems.reduce((acc, item) => acc + Math.round(item.subtotal * 100), 0);
+  const subtotal = subtotalPaise / 100;
+
+  let discountCode: string | null = null;
+  let discountPaise = 0;
+  if (data.discountCode && data.discountCode.trim()) {
+    const normalizedCode = data.discountCode.trim().toUpperCase();
+    const rate = PROMO_CODES[normalizedCode];
+    if (!rate) {
+      throw new AppError(`Invalid promo code "${normalizedCode}"`, 400);
+    }
+    discountCode = normalizedCode;
+    discountPaise = Math.round(subtotalPaise * rate);
+  }
+  const discountAmount = discountPaise / 100;
+
+  const discountedSubtotalPaise = Math.max(0, subtotalPaise - discountPaise);
+  const shippingPaise =
+    discountedSubtotalPaise >= FREE_SHIPPING_THRESHOLD * 100 ? 0 : SHIPPING_AMOUNT * 100;
+  const taxPaise = Math.round(discountedSubtotalPaise * TAX_RATE);
+  const totalPaise = discountedSubtotalPaise + shippingPaise + taxPaise;
+
+  const shippingAmount = shippingPaise / 100;
+  const taxAmount = taxPaise / 100;
+  const totalAmount = totalPaise / 100;
+
+  const reservationExpiresAt = new Date(
+    Date.now() + config.reservationTtlMinutes * 60 * 1000
+  );
 
   const order = await prisma.$transaction(
     async (tx) => {
-      // 1. Decrement stock for all items
-      for (const item of lineItems) {
-        const updated = await tx.product.updateMany({
-          where: {
-            id: item.productId,
-            isActive: true,
-            stock: { gte: item.quantity },
-          },
-          data: { stock: { decrement: item.quantity } },
-        });
-        if (updated.count !== 1) {
-          throw new AppError("Insufficient stock or concurrent inventory change", 400);
-        }
-      }
-
-      // 2. Create Order & initial Payment record
+      // 1. Create Order & initial Payment record
       const newOrder = await tx.order.create({
         data: {
           orderNumber: generateOrderNumber(),
+          idempotencyKey: data.idempotencyKey ?? null,
           userId,
           addressId: data.addressId,
           subtotal,
+          discountAmount,
+          discountCode,
           shippingAmount,
           taxAmount,
           totalAmount,
           status: "PENDING",
+          reservationExpiresAt,
           items: {
             create: lineItems.map((item) => ({
               productId: item.productId,
               productName: item.productName,
+              sku: item.sku,
+              imageUrl: item.imageUrl,
               unitPrice: item.unitPrice,
               quantity: item.quantity,
               subtotal: item.subtotal,
@@ -145,6 +201,13 @@ export async function createOrder(userId: string, data: CheckoutData) {
               status: "PENDING",
             },
           },
+          statusHistory: {
+            create: {
+              status: "PENDING",
+              note: "Order created, awaiting payment",
+              actorId: userId,
+            },
+          },
         },
         include: {
           items: true,
@@ -154,7 +217,19 @@ export async function createOrder(userId: string, data: CheckoutData) {
         },
       });
 
-      // 3. Clean up user's cart in background of transaction
+      // 2. Atomically reserve stock in PostgreSQL (rolls back order on insufficient stock)
+      await reserveStockForOrder(tx, {
+        orderId: newOrder.id,
+        userId,
+        items: lineItems.map((i) => ({
+          productId: i.productId,
+          productName: i.productName,
+          quantity: i.quantity,
+        })),
+        expiresAt: reservationExpiresAt,
+      });
+
+      // 3. Clean up user's cart
       const cart = await tx.cart.findUnique({ where: { userId } });
       if (cart) {
         await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
@@ -262,6 +337,7 @@ export async function getOrderById(userId: string, orderId: string, userRole = "
       },
       payment: true,
       address: true,
+      statusHistory: { orderBy: { createdAt: "asc" } },
     },
   });
 
@@ -301,6 +377,20 @@ export async function cancelOrder(userId: string, orderId: string) {
     throw new AppError(`Order in ${order.status} status cannot be cancelled by customer`, 400);
   }
 
+  // If payment already succeeded, trigger automated refund + stock restoration
+  if (order.payment && order.payment.status === "SUCCESS") {
+    await processRefund(userId, order.payment.id, "Order cancelled by customer", false);
+    await prisma.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        status: "CANCELLED",
+        note: "Order cancelled by customer — refund initiated",
+        actorId: userId,
+      },
+    });
+    return getOrderById(userId, order.id);
+  }
+
   const cancelled = await prisma.$transaction(
     async (tx) => {
       const updated = await tx.order.updateMany({
@@ -324,15 +414,17 @@ export async function cancelOrder(userId: string, orderId: string) {
         });
       }
 
-      // Restore item stock
-      for (const item of order.items) {
-        if (item.productId) {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } },
-          });
-        }
-      }
+      // Restore reserved or sold stock atomically
+      await restoreStockForOrder(tx, order.id, "Order cancelled by customer", userId);
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+          status: "CANCELLED",
+          note: "Order cancelled by customer",
+          actorId: userId,
+        },
+      });
 
       return tx.order.findUniqueOrThrow({
         where: { id: order.id },
@@ -388,6 +480,7 @@ export async function updateOrderStatus(orderId: string, newStatus: string, user
       items: true,
       payment: true,
       address: true,
+      statusHistory: { orderBy: { createdAt: "asc" } },
     },
   });
 
@@ -409,6 +502,7 @@ export async function updateOrderStatus(orderId: string, newStatus: string, user
     CONFIRMED: ["PROCESSING", "CANCELLED"],
     PROCESSING: ["SHIPPED", "CANCELLED"],
     SHIPPED: ["DELIVERED"],
+    RETURN_REQUESTED: ["RETURNED"],
   };
 
   const allowed = validTransitions[order.status] || [];
@@ -421,16 +515,8 @@ export async function updateOrderStatus(orderId: string, newStatus: string, user
 
   const updatedOrder = await prisma.$transaction(
     async (tx) => {
-      if (newStatus === "CANCELLED") {
-        // Restore stock if cancelling
-        for (const item of order.items) {
-          if (item.productId) {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } },
-            });
-          }
-        }
+      if (newStatus === "CANCELLED" || newStatus === "RETURNED") {
+        await restoreStockForOrder(tx, order.id, `Order marked ${newStatus} by admin`);
       }
 
       return tx.order.update({
@@ -458,15 +544,60 @@ export async function updateOrderStatus(orderId: string, newStatus: string, user
   return formatOrder(updatedOrder);
 }
 
+export async function requestOrderReturn(
+  userId: string,
+  orderId: string,
+  reason: string
+) {
+  const order = await prisma.order.findFirst({
+    where: {
+      OR: [{ id: orderId }, { orderNumber: orderId }],
+      userId,
+    },
+  });
+
+  if (!order) {
+    throw new AppError("Order not found", 404);
+  }
+  if (order.status !== "DELIVERED") {
+    throw new AppError("Only delivered orders are eligible for a return request", 400);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: "RETURN_REQUESTED",
+        returnReason: reason,
+      },
+    });
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        status: "RETURN_REQUESTED",
+        note: `Return requested: ${reason}`,
+        actorId: userId,
+      },
+    });
+  });
+
+  return getOrderById(userId, order.id);
+}
+
 function formatOrder(order: any) {
   return {
     id: order.id,
     orderNumber: order.orderNumber,
     status: order.status,
     subtotal: Number(order.subtotal),
+    discountAmount: Number(order.discountAmount ?? 0),
+    discountCode: order.discountCode ?? null,
     shippingAmount: Number(order.shippingAmount),
     taxAmount: Number(order.taxAmount),
     totalAmount: Number(order.totalAmount),
+    trackingNumber: order.trackingNumber ?? null,
+    carrier: order.carrier ?? null,
+    returnReason: order.returnReason ?? null,
     itemCount: order.items?.length || 0,
     paymentStatus: order.payment?.status || null,
     address: order.address
@@ -510,7 +641,9 @@ function formatOrderDetail(order: any) {
           provider: order.payment.provider,
           status: order.payment.status,
           amount: Number(order.payment.amount),
+          refundedAmount: Number(order.payment.refundedAmount ?? 0),
         }
       : null,
+    statusHistory: order.statusHistory ?? [],
   };
 }

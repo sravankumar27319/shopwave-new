@@ -7,6 +7,9 @@
     "start": "node dist/src/server.js",
     "build": "tsc",
     "seed": "tsx prisma/seed.ts",
+    "migrate:images": "tsx src/scripts/migrateImagesToCloudinary.ts",
+    "test:inventory": "tsx src/tests/inventory-concurrency.test.ts",
+    "test:email": "tsx src/scripts/testEmail.ts",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "prisma": {
@@ -21,6 +24,7 @@
     "@prisma/client": "^7.10.0",
     "@types/pg": "^8.23.1",
     "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.2",
     "express": "^5.2.1",
@@ -28,6 +32,7 @@
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
+    "multer": "^2.4.0",
     "nodemailer": "^10.0.10",
     "pg": "^8.23.0",
     "zod": "^4.6.5"
@@ -38,6 +43,7 @@
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/morgan": "^1.9.10",
+    "@types/multer": "^2.3.0",
     "@types/node": "^26.6.2",
     "@types/nodemailer": "^8.0.2",
     "prisma": "^7.10.0",

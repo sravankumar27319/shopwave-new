@@ -1,18 +1,25 @@
 import nodemailer from "nodemailer";
+import prisma from "../config/prisma.js";
 import { logger } from "../utils/logger.js";
 import type {
   SendEmailOptions,
   OrderConfirmationEmailData,
   PaymentSuccessEmailData,
   PaymentFailureEmailData,
+  PaymentPendingEmailData,
   OrderCancelledEmailData,
   RefundEmailData,
+  WelcomeEmailData,
+  OrderStatusEmailData,
 } from "./email.types.js";
 import { generateOrderConfirmationEmail } from "./templates/order-confirmation.js";
 import { generatePaymentSuccessEmail } from "./templates/payment-success.js";
 import { generatePaymentFailedEmail } from "./templates/payment-failed.js";
+import { generatePaymentPendingEmail } from "./templates/payment-pending.js";
 import { generateOrderCancelledEmail } from "./templates/order-cancelled.js";
 import { generateRefundEmail } from "./templates/refund.js";
+import { generateWelcomeEmail } from "./templates/welcome-verification.js";
+import { generateOrderStatusEmail } from "./templates/order-status.js";
 
 interface EmailResult {
   success: boolean;
@@ -34,7 +41,7 @@ class EmailService {
     const host = process.env["SMTP_HOST"];
     const port = parseInt(process.env["SMTP_PORT"] || "587", 10);
     const user = process.env["SMTP_USER"];
-    const pass = process.env["SMTP_PASSWORD"];
+    const pass = process.env["SMTP_PASS"] || process.env["SMTP_PASSWORD"];
     const secure = process.env["SMTP_SECURE"] === "true" || port === 465;
 
     if (provider === "smtp" && host && user && pass) {
@@ -194,6 +201,102 @@ class EmailService {
         error: err.message,
       });
       return { success: false, error: err.message };
+    }
+  }
+  public async verifyConnection(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.isConfigured || !this.transporter) {
+      return {
+        ok: false,
+        error: "SMTP is not configured. Set EMAIL_PROVIDER=smtp, SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS.",
+      };
+    }
+    try {
+      await this.transporter.verify();
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "SMTP verification failed" };
+    }
+  }
+
+  public async sendWelcomeEmail(data: WelcomeEmailData): Promise<EmailResult> {
+    try {
+      const { subject, html, text } = generateWelcomeEmail(data);
+      return await this.sendEmail({ to: data.customerEmail, subject, html, text });
+    } catch (err: any) {
+      return { success: false, error: err?.message || "Failed to send welcome email" };
+    }
+  }
+
+  public async sendPaymentPendingEmail(data: PaymentPendingEmailData): Promise<EmailResult> {
+    try {
+      const { subject, html, text } = generatePaymentPendingEmail(data);
+      return await this.sendEmail({ to: data.customerEmail, subject, html, text });
+    } catch (err: any) {
+      return { success: false, error: err?.message || "Failed to send pending email" };
+    }
+  }
+
+  public async sendOrderStatusEmail(data: OrderStatusEmailData): Promise<EmailResult> {
+    try {
+      const { subject, html, text } = generateOrderStatusEmail(data);
+      return await this.sendEmail({ to: data.customerEmail, subject, html, text });
+    } catch (err: any) {
+      return { success: false, error: err?.message || "Failed to send status email" };
+    }
+  }
+
+  /**
+   * Reliable outbox-backed email dispatch with duplicate prevention.
+   * Never throws: records SENT or FAILED in EmailNotification without affecting payment commits.
+   */
+  public async dispatchOrderEmailWithOutbox(
+    orderId: string,
+    type: string,
+    recipient: string,
+    sendFn: () => Promise<EmailResult>
+  ): Promise<EmailResult> {
+    try {
+      const existing = await prisma.emailNotification.findUnique({
+        where: { orderId_type: { orderId, type } },
+      });
+
+      if (existing && existing.status === "SENT") {
+        logger.info("Duplicate email prevented via outbox", { orderId, type });
+        return { success: true };
+      }
+
+      const record = await prisma.emailNotification.upsert({
+        where: { orderId_type: { orderId, type } },
+        create: {
+          orderId,
+          type,
+          recipient,
+          status: "PROCESSING",
+          attemptCount: 1,
+        },
+        update: {
+          status: "PROCESSING",
+          attemptCount: { increment: 1 },
+        },
+      });
+
+      const result = await sendFn();
+
+      await prisma.emailNotification.update({
+        where: { id: record.id },
+        data: result.success
+          ? { status: "SENT", sentAt: new Date(), lastError: null }
+          : { status: "FAILED", lastError: result.error || "Delivery failed" },
+      });
+
+      return result;
+    } catch (err: any) {
+      logger.error("Email outbox dispatch error", {
+        orderId,
+        type,
+        error: err?.message || String(err),
+      });
+      return { success: false, error: err?.message || "Outbox error" };
     }
   }
 }

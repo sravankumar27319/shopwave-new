@@ -5,6 +5,8 @@ import {
   refreshSession,
   logoutUser,
   getCurrentUser,
+  verifyEmailToken,
+  resendVerificationEmail,
 } from "../services/authService.js";
 import {
   registerSchema,
@@ -109,6 +111,44 @@ export async function me(req: Request, res: Response, next: NextFunction): Promi
       data: {
         user,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function verifyEmail(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const token =
+      (typeof req.query["token"] === "string" ? req.query["token"] : "") ||
+      (typeof req.body?.token === "string" ? req.body.token : "");
+
+    const result = await verifyEmailToken(token);
+
+    res.status(200).json({
+      success: true,
+      message: result.alreadyVerified
+        ? "Email is already verified"
+        : "Email verified successfully",
+      user: result.user,
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function resendVerification(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const authReq = req as unknown as AuthRequest;
+    const result = await resendVerificationEmail(authReq.user.id);
+
+    res.status(result.emailSent ? 200 : 502).json({
+      success: result.emailSent,
+      message: result.emailSent
+        ? "Verification email sent"
+        : `Failed to send verification email: ${result.error || "SMTP error"}`,
+      data: result,
     });
   } catch (err) {
     next(err);

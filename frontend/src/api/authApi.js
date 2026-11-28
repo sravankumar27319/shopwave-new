@@ -48,7 +48,7 @@ export async function handleResponse(response, defaultErrorMessage) {
       const lower = String(message).toLowerCase();
       if (lower.includes("invalid") || lower.includes("incorrect") || lower.includes("password") || lower.includes("credential")) {
         message = "Email or password is incorrect.";
-      } else if (lower.includes("exist") || lower.includes("already") || lower.includes("duplicate") || lower.includes("email")) {
+      } else if (lower.includes("exist") || lower.includes("already") || lower.includes("duplicate")) {
         message = "An account with this email already exists.";
       }
     } else if (response.status === 409) {

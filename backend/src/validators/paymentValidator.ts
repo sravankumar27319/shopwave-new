@@ -6,6 +6,7 @@ export const createPaymentSchema = z.object({
 
 export const verifyPaymentSchema = z.object({
   orderId: z.string().min(1, "Order ID is required"),
+  providerOrderId: z.string().optional(),
   providerPaymentId: z.string().optional(),
   signature: z.string().optional(),
   provider: z.string().optional(),
@@ -29,6 +30,8 @@ export const updateOrderStatusSchema = z.object({
     "SHIPPED",
     "DELIVERED",
     "CANCELLED",
+    "RETURN_REQUESTED",
+    "RETURNED",
   ]),
 });
 

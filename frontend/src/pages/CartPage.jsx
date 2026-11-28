@@ -1,12 +1,33 @@
+import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Trash2, Plus, Minus, ShoppingBag, ArrowRight } from "lucide-react";
+import { Trash2, Plus, Minus, ShoppingBag, ArrowRight, AlertCircle } from "lucide-react";
 import { useCart } from "../context/ShopContext";
 import { useAuth } from "../context/AuthContext";
+import * as shopApi from "../api/shopApi";
 
 export default function CartPage() {
   const { cart, dispatch } = useCart();
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
+  const [availability, setAvailability] = useState({});
+
+  useEffect(() => {
+    if (cart.length === 0) return;
+    const ids = [...new Set(cart.map((i) => i.slug || i.id).filter(Boolean))];
+    if (ids.length === 0) return;
+    shopApi
+      .checkBatchAvailability(ids)
+      .then((res) => {
+        if (res?.data) setAvailability(res.data);
+      })
+      .catch(() => {});
+  }, [cart]);
+
+  const hasStockIssues = cart.some((item) => {
+    const info = availability[item.id] || availability[item.slug];
+    if (!info) return false;
+    return !info.inStock || !info.isActive || item.qty > info.availableStock;
+  });
 
   const handleCheckoutClick = () => {
     if (!isAuthenticated) {
@@ -90,9 +111,17 @@ export default function CartPage() {
               </div>
             </div>
 
+            {hasStockIssues && (
+              <div className="mt-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xs flex items-center gap-2">
+                <AlertCircle size={14} className="flex-none" />
+                <span>Some items in your bag are out of stock or exceed available quantity.</span>
+              </div>
+            )}
+
             <button
               onClick={handleCheckoutClick}
-              className="w-full bg-stone-900 text-white py-3.5 mt-6 text-sm font-semibold hover:bg-amber-700 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={hasStockIssues}
+              className="w-full bg-stone-900 text-white py-3.5 mt-6 text-sm font-semibold hover:bg-amber-700 transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:bg-stone-300 disabled:cursor-not-allowed"
             >
               Proceed to Checkout
               <ArrowRight size={16} />

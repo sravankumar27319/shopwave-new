@@ -22,6 +22,8 @@ enum OrderStatus {
   SHIPPED
   DELIVERED
   CANCELLED
+  RETURN_REQUESTED
+  RETURNED
 }
 
 enum PaymentStatus {
@@ -29,22 +31,43 @@ enum PaymentStatus {
   SUCCESS
   FAILED
   REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum InventoryMovementType {
+  RESTOCK
+  ADJUSTMENT
+  RESERVE
+  RELEASE
+  SALE
+  RETURN
+  DAMAGED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CONFIRMED
+  RELEASED
+  EXPIRED
 }
 
 model User {
-  id            String         @id @default(cuid())
-  name          String
-  email         String         @unique
-  passwordHash  String
-  role          Role           @default(CUSTOMER)
-  addresses     Address[]
-  cart          Cart?
-  wishlist      Wishlist?
-  orders        Order[]
-  reviews       Review[]
-  refreshTokens RefreshToken[]
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  id              String         @id @default(cuid())
+  name            String
+  email           String         @unique
+  passwordHash    String
+  role            Role           @default(CUSTOMER)
+  emailVerified   Boolean        @default(false)
+  isSuspended     Boolean        @default(false)
+  suspendedReason String?
+  addresses       Address[]
+  cart            Cart?
+  wishlist        Wishlist?
+  orders          Order[]
+  reviews         Review[]
+  refreshTokens   RefreshToken[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
 }
 
 model RefreshToken {
@@ -57,6 +80,7 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([userId])
+  @@index([expiresAt])
 }
 
 model Address {
@@ -84,6 +108,9 @@ model Category {
   name        String    @unique
   slug        String    @unique
   description String?
+  imageUrl    String?
+  isActive    Boolean   @default(true)
+  sortOrder   Int       @default(0)
   products    Product[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -112,12 +139,17 @@ model Product {
   wishlistItems WishlistItem[]
   orderItems    OrderItem[]
   reviews       Review[]
+  inventory     Inventory?
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
 
   @@index([categoryId])
   @@index([slug])
   @@index([isActive])
+  @@index([isActive, createdAt])
+  @@index([isActive, price])
+  @@index([isActive, rating])
+  @@index([isActive, stock])
 }
 
 model ProductImage {
@@ -125,10 +157,13 @@ model ProductImage {
   productId String
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   imageUrl  String
+  publicId  String?
+  sortOrder Int      @default(0)
   isPrimary Boolean  @default(false)
   createdAt DateTime @default(now())
 
   @@index([productId])
+  @@index([publicId])
 }
 
 model Cart {
@@ -175,37 +210,51 @@ model WishlistItem {
 }
 
 model Order {
-  id             String      @id @default(cuid())
-  orderNumber    String      @unique
-  userId         String
-  user           User        @relation(fields: [userId], references: [id], onDelete: Restrict)
-  addressId      String
-  address        Address     @relation(fields: [addressId], references: [id], onDelete: Restrict)
-  subtotal       Decimal     @db.Decimal(10, 2)
-  shippingAmount Decimal     @db.Decimal(10, 2)
-  taxAmount      Decimal     @db.Decimal(10, 2)
-  totalAmount    Decimal     @db.Decimal(10, 2)
-  status         OrderStatus @default(PENDING)
-  items          OrderItem[]
-  payment        Payment?
-  createdAt      DateTime    @default(now())
-  updatedAt      DateTime    @updatedAt
+  id                   String             @id @default(cuid())
+  orderNumber          String             @unique
+  idempotencyKey       String?            @unique
+  userId               String
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  addressId            String
+  address              Address            @relation(fields: [addressId], references: [id], onDelete: Restrict)
+  subtotal             Decimal            @db.Decimal(10, 2)
+  discountAmount       Decimal            @default(0) @db.Decimal(10, 2)
+  discountCode         String?
+  shippingAmount       Decimal            @db.Decimal(10, 2)
+  taxAmount            Decimal            @db.Decimal(10, 2)
+  totalAmount          Decimal            @db.Decimal(10, 2)
+  status               OrderStatus          @default(PENDING)
+  trackingNumber       String?
+  carrier              String?
+  returnReason         String?
+  reservationExpiresAt DateTime?
+  items                OrderItem[]
+  payment              Payment?
+  reservations         StockReservation[]
+  statusHistory        OrderStatusHistory[]
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
 
   @@index([userId])
+  @@index([userId, createdAt])
   @@index([status])
+  @@index([createdAt])
   @@index([orderNumber])
 }
 
 model OrderItem {
-  id          String   @id @default(cuid())
-  orderId     String
-  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productId   String?
-  product     Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
-  productName String
-  unitPrice   Decimal  @db.Decimal(10, 2)
-  quantity    Int
-  subtotal    Decimal  @db.Decimal(10, 2)
+  id             String   @id @default(cuid())
+  orderId        String
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String?
+  product        Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName    String
+  sku            String?
+  imageUrl       String?
+  unitPrice      Decimal  @db.Decimal(10, 2)
+  discountAmount Decimal  @default(0) @db.Decimal(10, 2)
+  quantity       Int
+  subtotal       Decimal  @db.Decimal(10, 2)
 
   @@index([orderId])
 }
@@ -215,14 +264,53 @@ model Payment {
   orderId           String        @unique
   order             Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   provider          String
+  providerOrderId   String?       @unique
   providerPaymentId String?
+  method            String?
   signature         String?
   amount            Decimal       @db.Decimal(10, 2)
+  refundedAmount    Decimal       @default(0) @db.Decimal(10, 2)
+  failureReason     String?
   status            PaymentStatus @default(PENDING)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
   @@index([orderId])
+  @@index([status, createdAt])
+}
+
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String
+  eventId     String   @unique
+  eventType   String
+  orderId     String?
+  processedAt DateTime @default(now())
+
+  @@index([provider, eventType])
+}
+
+enum EmailNotificationStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+}
+
+model EmailNotification {
+  id           String                  @id @default(cuid())
+  orderId      String
+  type         String
+  recipient    String
+  status       EmailNotificationStatus @default(PENDING)
+  attemptCount Int                     @default(0)
+  lastError    String?
+  sentAt       DateTime?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+
+  @@unique([orderId, type])
+  @@index([status, createdAt])
 }
 
 model Review {
@@ -238,4 +326,106 @@ model Review {
 
   @@unique([userId, productId])
   @@index([productId])
+}
+
+model Inventory {
+  id                String              @id @default(cuid())
+  productId         String              @unique
+  product           Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku               String              @unique
+  totalStock        Int                 @default(0)
+  reservedStock     Int                 @default(0)
+  soldStock         Int                 @default(0)
+  lowStockThreshold Int                 @default(5)
+  movements         InventoryMovement[]
+  reservations      StockReservation[]
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([totalStock, reservedStock, soldStock])
+}
+
+model StockReservation {
+  id          String            @id @default(cuid())
+  inventoryId String
+  inventory   Inventory         @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  productId   String
+  orderId     String
+  order       Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId      String
+  quantity    Int
+  status      ReservationStatus @default(ACTIVE)
+  expiresAt   DateTime
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([orderId, productId])
+  @@index([status, expiresAt])
+  @@index([orderId])
+  @@index([inventoryId])
+}
+
+model InventoryMovement {
+  id                String                @id @default(cuid())
+  inventoryId       String
+  inventory         Inventory             @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+  productId         String
+  type              InventoryMovementType
+  quantity          Int
+  previousAvailable Int
+  newAvailable      Int
+  reason            String
+  actorId           String?
+  orderId           String?
+  createdAt         DateTime              @default(now())
+
+  @@index([inventoryId, createdAt])
+  @@index([productId, createdAt])
+}
+
+model OrderStatusHistory {
+  id        String      @id @default(cuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status    OrderStatus
+  note      String?
+  actorId   String?
+  createdAt DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+}
+
+model HomepageSection {
+  id           String    @id @default(cuid())
+  type         String
+  title        String
+  subtitle     String?
+  ctaText      String?
+  ctaLink      String?
+  imageUrl     String?
+  categorySlug String?
+  sortOrder    Int       @default(0)
+  isActive     Boolean   @default(true)
+  startsAt     DateTime?
+  endsAt       DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([isActive, sortOrder])
+}
+
+model AdminActivityLog {
+  id          String   @id @default(cuid())
+  adminId     String
+  action      String
+  entityType  String
+  entityId    String
+  reason      String?
+  beforeValue Json?
+  afterValue  Json?
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([adminId])
 }

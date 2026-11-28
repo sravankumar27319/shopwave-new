@@ -9,6 +9,12 @@ export interface TokenPayload {
   role: string;
 }
 
+export interface EmailVerificationPayload {
+  sub: string;
+  email: string;
+  purpose: "email_verification";
+}
+
 /**
  * Generate short-lived JWT access token
  */
@@ -16,6 +22,28 @@ export function generateAccessToken(payload: TokenPayload): string {
   return jwt.sign(payload, config.jwtAccessSecret, {
     expiresIn: config.accessTokenExpiresIn as any,
   });
+}
+
+/**
+ * Generate signed 24-hour email verification token
+ */
+export function generateEmailVerificationToken(userId: string, email: string): string {
+  return jwt.sign(
+    { sub: userId, email, purpose: "email_verification" } satisfies EmailVerificationPayload,
+    config.jwtAccessSecret,
+    { expiresIn: "24h" }
+  );
+}
+
+/**
+ * Verify signed email verification token
+ */
+export function verifyEmailVerificationToken(token: string): EmailVerificationPayload {
+  const decoded = jwt.verify(token, config.jwtAccessSecret) as EmailVerificationPayload;
+  if (!decoded || decoded.purpose !== "email_verification" || !decoded.sub || !decoded.email) {
+    throw new Error("Invalid email verification token");
+  }
+  return decoded;
 }
 
 /**

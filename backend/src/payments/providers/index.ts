@@ -1,5 +1,10 @@
 import type { PaymentProvider } from "../payment.interface.js";
 import { MockPaymentProvider, mockPaymentProvider } from "./mock.provider.js";
+import {
+  RazorpayPaymentProvider,
+  razorpayPaymentProvider,
+} from "./razorpay.provider.js";
+import { AppError } from "../../utils/AppError.js";
 
 class PaymentProviderRegistry {
   private providers: Map<string, PaymentProvider> = new Map();
@@ -7,6 +12,7 @@ class PaymentProviderRegistry {
   constructor() {
     this.register("mock", mockPaymentProvider);
     this.register("test", mockPaymentProvider);
+    this.register("razorpay", razorpayPaymentProvider);
   }
 
   public register(name: string, provider: PaymentProvider): void {
@@ -14,11 +20,22 @@ class PaymentProviderRegistry {
   }
 
   public getProvider(name?: string): PaymentProvider {
-    const providerName = (name || process.env["PAYMENT_PROVIDER"] || "mock").toLowerCase();
+    const providerName = (
+      name ||
+      process.env["PAYMENT_PROVIDER"] ||
+      "mock"
+    ).toLowerCase();
+
+    if (
+      process.env["NODE_ENV"] === "production" &&
+      (providerName === "mock" || providerName === "test")
+    ) {
+      throw new AppError("Mock payment provider is disabled in production", 500);
+    }
+
     const provider = this.providers.get(providerName);
     if (!provider) {
-      // Fallback to mock provider with warning
-      return mockPaymentProvider;
+      throw new AppError(`Unsupported payment provider: ${providerName}`, 400);
     }
     return provider;
   }
@@ -30,4 +47,4 @@ export function getPaymentProvider(name?: string): PaymentProvider {
   return providerRegistry.getProvider(name);
 }
 
-export { MockPaymentProvider };
+export { MockPaymentProvider, RazorpayPaymentProvider };

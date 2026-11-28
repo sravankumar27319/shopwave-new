@@ -18,6 +18,9 @@ export const config = {
   paymentProvider: process.env["PAYMENT_PROVIDER"] ?? "mock",
   paymentWebhookSecret: process.env["PAYMENT_WEBHOOK_SECRET"] ?? "shopwave-mock-secret-key",
   paymentMockSecret: process.env["PAYMENT_MOCK_SECRET"] ?? "shopwave-mock-secret-key",
+  razorpayKeyId: process.env["RAZORPAY_KEY_ID"] ?? "",
+  razorpayKeySecret: process.env["RAZORPAY_KEY_SECRET"] ?? "",
+  razorpayWebhookSecret: process.env["RAZORPAY_WEBHOOK_SECRET"] ?? "",
 
   // Email
   emailProvider: process.env["EMAIL_PROVIDER"] ?? "mock",
@@ -27,6 +30,37 @@ export const config = {
   smtpUser: process.env["SMTP_USER"],
   smtpPassword: process.env["SMTP_PASSWORD"],
   smtpSecure: process.env["SMTP_SECURE"] === "true",
+
+  // Cloudinary
+  cloudinaryCloudName: process.env["CLOUDINARY_CLOUD_NAME"] ?? "",
+  cloudinaryApiKey: process.env["CLOUDINARY_API_KEY"] ?? "",
+  cloudinaryApiSecret: process.env["CLOUDINARY_API_SECRET"] ?? "",
+
+  // Inventory & Reservations
+  lowStockThresholdDefault: process.env["LOW_STOCK_THRESHOLD_DEFAULT"]
+    ? parseInt(process.env["LOW_STOCK_THRESHOLD_DEFAULT"], 10)
+    : 5,
+  limitedStockThresholdDefault: process.env["LIMITED_STOCK_THRESHOLD_DEFAULT"]
+    ? parseInt(process.env["LIMITED_STOCK_THRESHOLD_DEFAULT"], 10)
+    : 10,
+  reservationTtlMinutes: process.env["RESERVATION_TTL_MINUTES"]
+    ? parseInt(process.env["RESERVATION_TTL_MINUTES"], 10)
+    : 15,
 };
+
+if (config.nodeEnv === "production") {
+  if (
+    !process.env["JWT_ACCESS_SECRET"] ||
+    config.jwtAccessSecret === "shopwave-access-secret-change-me"
+  ) {
+    throw new Error("JWT_ACCESS_SECRET must be set to a secure value in production");
+  }
+  if (
+    !process.env["JWT_REFRESH_SECRET"] ||
+    config.jwtRefreshSecret === "shopwave-refresh-secret-change-me"
+  ) {
+    throw new Error("JWT_REFRESH_SECRET must be set to a secure value in production");
+  }
+}
 
 export default config;

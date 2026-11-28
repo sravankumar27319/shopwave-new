@@ -12,7 +12,10 @@ export interface CreatePaymentSessionInput {
 
 export interface PaymentSessionResult {
   provider: string;
+  providerOrderId?: string | undefined;
   providerPaymentId: string;
+  amountPaise?: number | undefined;
+  keyId?: string | undefined;
   clientSecret?: string | undefined;
   checkoutUrl?: string | undefined;
   expiresAt?: string | undefined;
@@ -21,6 +24,7 @@ export interface PaymentSessionResult {
 
 export interface VerifyPaymentInput {
   orderId: string;
+  providerOrderId?: string | undefined;
   providerPaymentId?: string | undefined;
   signature?: string | undefined;
   provider?: string | undefined;
@@ -30,8 +34,10 @@ export interface VerifyPaymentInput {
 export interface VerifyPaymentResult {
   success: boolean;
   providerPaymentId: string;
+  providerOrderId?: string | undefined;
   status: "SUCCESS" | "FAILED" | "PENDING";
   amount: number;
+  method?: string | undefined;
   signature?: string | undefined;
   error?: string | undefined;
 }
@@ -60,8 +66,10 @@ export type WebhookEventType =
 export interface WebhookParseResult {
   eventType: WebhookEventType;
   orderId: string;
+  providerOrderId?: string | undefined;
   providerPaymentId: string;
   amount: number;
+  method?: string | undefined;
   signature?: string | undefined;
   reason?: string | undefined;
   metadata?: Record<string, any> | undefined;

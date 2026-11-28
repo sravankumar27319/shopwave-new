@@ -1,8 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, ChevronLeft, ChevronRight, Truck, RefreshCw, Shield, Headphones } from "lucide-react";
-import ProductCard from "../components/products/ProductCard";
-import { ProductCardSkeleton } from "../components/ui/Skeletons";
+import { useQuery } from "@tanstack/react-query";
+import ProductGrid from "../components/products/ProductGrid";
+import { useProductsQuery, useCategoriesQuery } from "../hooks/useProductQueries";
 import * as shopApi from "../api/shopApi";
 
 const defaultBanners = [
@@ -34,7 +35,25 @@ const defaultBanners = [
 
 function HeroBanner() {
   const [active, setActive] = useState(0);
-  const banners = defaultBanners;
+  const { data: cmsBanners = [] } = useQuery({
+    queryKey: ["homepage-sections"],
+    queryFn: async () => {
+      const res = await shopApi.getPublicHomepageSections();
+      return (res?.data || [])
+        .filter((s) => s.type === "BANNER" && s.imageUrl)
+        .map((s) => ({
+          id: s.id,
+          title: s.title,
+          subtitle: s.subtitle || "",
+          cta: s.ctaText || "Shop Now",
+          image: s.imageUrl,
+          category: s.categorySlug || "all",
+        }));
+    },
+    staleTime: 60 * 1000,
+  });
+
+  const banners = cmsBanners.length > 0 ? cmsBanners : defaultBanners;
 
   useEffect(() => {
     const t = setInterval(() => setActive((a) => (a + 1) % banners.length), 5000);
@@ -113,7 +132,7 @@ function HeroBanner() {
 }
 
 function CategoryStrip() {
-  const [categories, setCategories] = useState([]);
+  const { data: rawCategories = [] } = useCategoriesQuery();
 
   const catImages = {
     women: "https://images.unsplash.com/photo-1483985988355-763728e1935b?w=400&q=70",
@@ -123,20 +142,15 @@ function CategoryStrip() {
     footwear: "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=400&q=70",
   };
 
-  useEffect(() => {
-    async function fetchCats() {
-      try {
-        const res = await shopApi.getCategories();
-        if (res?.data) {
-          // Filter out categories without items or test items if desired
-          setCategories(res.data.filter((c) => c.slug !== "all" && c.productCount > 0 || ["women", "men", "kids", "accessories", "footwear"].includes(c.slug)));
-        }
-      } catch (err) {
-        console.warn("Failed to load categories:", err);
-      }
-    }
-    fetchCats();
-  }, []);
+  const categories = useMemo(
+    () =>
+      rawCategories.filter(
+        (c) =>
+          (c.slug !== "all" && c.productCount > 0) ||
+          ["women", "men", "kids", "accessories", "footwear"].includes(c.slug)
+      ),
+    [rawCategories]
+  );
 
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14">
@@ -151,6 +165,8 @@ function CategoryStrip() {
             <img
               src={catImages[cat.slug] || "https://images.unsplash.com/photo-1483985988355-763728e1935b?w=400&q=70"}
               alt={cat.name}
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
             />
             <div className="absolute inset-0 bg-stone-900/40 group-hover:bg-stone-900/55 transition-colors" />
@@ -165,25 +181,8 @@ function CategoryStrip() {
 }
 
 function FeaturedProducts() {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    async function loadFeatured() {
-      try {
-        setLoading(true);
-        const res = await shopApi.getProducts({ limit: 8, sortBy: "rating" });
-        if (res?.data?.products) {
-          setProducts(res.data.products);
-        }
-      } catch (err) {
-        console.warn("Failed to load featured products:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadFeatured();
-  }, []);
+  const { data, isLoading } = useProductsQuery({ limit: 8, sort: "rating" });
+  const products = data?.products || [];
 
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
@@ -197,11 +196,13 @@ function FeaturedProducts() {
         </Link>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
-        {loading
-          ? Array.from({ length: 8 }).map((_, i) => <ProductCardSkeleton key={i} />)
-          : products.map((p) => <ProductCard key={p.id} product={p} />)}
-      </div>
+      <ProductGrid
+        products={products}
+        loading={isLoading}
+        skeletonCount={8}
+        layout="grid"
+        columns={4}
+      />
     </section>
   );
 }

@@ -43,7 +43,7 @@ export default function Footer() {
                 { label: "Size Guide", to: "#" },
                 { label: "Shipping Info", to: "#" },
                 { label: "Returns", to: "#" },
-                { label: "Track Order", to: "#" },
+                { label: "Track Order", to: "/orders" },
                 { label: "FAQs", to: "#" },
               ],
             },

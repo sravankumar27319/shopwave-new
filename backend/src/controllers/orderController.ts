@@ -4,9 +4,10 @@ import {
   getOrders,
   getOrderById,
   cancelOrder,
+  requestOrderReturn,
   updateOrderStatus,
 } from "../services/orderService.js";
-import { checkoutSchema } from "../validators/checkoutValidator.js";
+import { checkoutSchema, returnRequestSchema } from "../validators/checkoutValidator.js";
 import { updateOrderStatusSchema } from "../validators/paymentValidator.js";
 import type { AuthRequest } from "../middleware/index.js";
 import { AppError } from "../utils/AppError.js";
@@ -15,7 +16,15 @@ export async function checkout(req: Request, res: Response, next: NextFunction):
   try {
     const { id: userId } = (req as unknown as AuthRequest).user;
     const validatedData = checkoutSchema.parse(req.body);
-    const order = await createOrder(userId, validatedData);
+    const headerKey = req.headers["idempotency-key"];
+    const idempotencyKey =
+      validatedData.idempotencyKey ||
+      (typeof headerKey === "string" && headerKey.trim() ? headerKey.trim() : undefined);
+
+    const order = await createOrder(userId, {
+      ...validatedData,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
     res.status(201).json({
       success: true,
       message: "Order placed successfully",
@@ -67,6 +76,25 @@ export async function cancelOrderHandler(req: Request, res: Response, next: Next
     res.status(200).json({
       success: true,
       message: "Order cancelled successfully",
+      data: order,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function requestReturnHandler(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id: userId } = (req as unknown as AuthRequest).user;
+    const orderId = (req.params["id"] as string) || "";
+    if (!orderId) {
+      throw new AppError("Order ID is required", 400);
+    }
+    const { reason } = returnRequestSchema.parse(req.body);
+    const order = await requestOrderReturn(userId, orderId, reason);
+    res.status(200).json({
+      success: true,
+      message: "Return request submitted successfully",
       data: order,
     });
   } catch (err) {

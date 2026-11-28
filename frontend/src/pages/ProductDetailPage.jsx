@@ -1,18 +1,30 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
 import { Heart, ShoppingBag, Star, Truck, RefreshCw, ChevronRight, Plus, Minus, MessageSquare, Trash2, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useCart, useWishlist } from "../context/ShopContext";
 import { useAuth } from "../context/AuthContext";
-import ProductCard from "../components/products/ProductCard";
+import ProductGrid from "../components/products/ProductGrid";
 import { ProductDetailSkeleton } from "../components/ui/Skeletons";
+import { useProductDetailQuery, useProductsQuery } from "../hooks/useProductQueries";
 import * as shopApi from "../api/shopApi";
 
 export default function ProductDetailPage() {
   const { id } = useParams();
   const { user, token, isAuthenticated } = useAuth();
-  const [product, setProduct] = useState(null);
-  const [related, setRelated] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { data: product, isLoading: loading } = useProductDetailQuery(id);
+  const catSlug = product?.category?.slug || (typeof product?.category === "string" ? product.category : undefined);
+  const { data: relatedData } = useProductsQuery(
+    { category: catSlug, limit: 5 },
+    { enabled: Boolean(catSlug) }
+  );
+  const related = useMemo(
+    () =>
+      (relatedData?.products || [])
+        .filter((p) => p.id !== product?.id && p.slug !== product?.slug)
+        .slice(0, 4),
+    [relatedData, product]
+  );
+
   const [activeImg, setActiveImg] = useState(0);
   const [selectedSize, setSelectedSize] = useState(null);
   const [selectedColor, setSelectedColor] = useState(null);
@@ -33,46 +45,15 @@ export default function ProductDetailPage() {
   const { wishlist, dispatch: wishDispatch } = useWishlist();
 
   useEffect(() => {
-    let isCancelled = false;
-    async function fetchProduct() {
-      setLoading(true);
-      setActiveImg(0);
-      setSelectedSize(null);
-      setSelectedColor(null);
-      setQty(1);
-      setAdded(false);
-      try {
-        const res = await shopApi.getProductById(id);
-        const prod = res?.data;
-        if (!isCancelled && prod) {
-          setProduct(prod);
-          if (prod.sizes?.length) setSelectedSize(prod.sizes[0]);
-          if (prod.colors?.length) setSelectedColor(prod.colors[0]);
+    setActiveImg(0);
+    setSelectedSize(product?.sizes?.[0] || null);
+    setSelectedColor(product?.colors?.[0] || null);
+    setQty(1);
+    setAdded(false);
+  }, [id, product?.id]);
 
-          // Fetch related products
-          const catSlug = prod.category?.slug || (typeof prod.category === "string" ? prod.category : undefined);
-          if (catSlug) {
-            shopApi.getProducts({ category: catSlug, limit: 5 }).then((relRes) => {
-              if (!isCancelled && relRes?.data?.products) {
-                setRelated(relRes.data.products.filter((p) => p.id !== prod.id && p.slug !== prod.slug).slice(0, 4));
-              }
-            }).catch(() => {});
-          }
-        }
-      } catch (err) {
-        console.warn("Could not load product:", err);
-        if (!isCancelled) setProduct(null);
-      } finally {
-        if (!isCancelled) setLoading(false);
-      }
-    }
-
-    fetchProduct();
+  useEffect(() => {
     loadReviews();
-
-    return () => {
-      isCancelled = true;
-    };
   }, [id]);
 
   const loadReviews = async () => {
@@ -296,33 +277,60 @@ export default function ProductDetailPage() {
             <label className="text-xs font-semibold uppercase tracking-wider text-stone-700">Quantity</label>
             <div className="flex items-center border border-stone-200">
               <button
+                type="button"
+                disabled={product.stock <= 0}
                 onClick={() => setQty((q) => Math.max(1, q - 1))}
-                className="px-2.5 py-1 text-stone-600 hover:text-stone-900"
+                className="px-2.5 py-1 text-stone-600 hover:text-stone-900 disabled:opacity-40"
               >
                 <Minus size={12} />
               </button>
               <span className="px-3 text-sm border-x border-stone-200">{qty}</span>
               <button
-                onClick={() => setQty((q) => q + 1)}
-                className="px-2.5 py-1 text-stone-600 hover:text-stone-900"
+                type="button"
+                disabled={product.stock <= 0 || qty >= product.stock}
+                onClick={() => setQty((q) => Math.min(product.stock || 1, q + 1))}
+                className="px-2.5 py-1 text-stone-600 hover:text-stone-900 disabled:opacity-40"
               >
                 <Plus size={12} />
               </button>
             </div>
+            <span
+              className={`text-xs font-semibold px-2 py-0.5 rounded-xs ${
+                product.stock <= 0
+                  ? "bg-rose-50 text-rose-700"
+                  : product.stock <= 5
+                  ? "bg-amber-50 text-amber-800"
+                  : "bg-green-50 text-green-700"
+              }`}
+            >
+              {product.stock <= 0
+                ? "Out of stock"
+                : product.stock <= 5
+                ? `Only ${product.stock} left`
+                : "In stock"}
+            </span>
           </div>
 
           {/* CTA Buttons */}
           <div className="flex gap-3 mb-6">
             <button
+              type="button"
+              disabled={product.stock <= 0 || product.inStock === false}
               onClick={handleAddToCart}
               className={`flex-1 flex items-center justify-center gap-2 py-3.5 text-sm font-semibold tracking-wide transition-all ${
-                added
+                product.stock <= 0 || product.inStock === false
+                  ? "bg-stone-200 text-stone-500 cursor-not-allowed"
+                  : added
                   ? "bg-green-600 text-white"
                   : "bg-stone-900 text-white hover:bg-amber-700"
               }`}
             >
               <ShoppingBag size={16} />
-              {added ? "Added to Bag!" : "Add to Bag"}
+              {product.stock <= 0 || product.inStock === false
+                ? "Out of Stock"
+                : added
+                ? "Added to Bag!"
+                : "Add to Bag"}
             </button>
             <button
               onClick={() => wishDispatch({ type: "TOGGLE", item: product })}
@@ -507,11 +515,7 @@ export default function ProductDetailPage() {
       {related.length > 0 && (
         <section className="mt-16">
           <h2 className="font-display text-3xl text-stone-900 mb-6">You May Also Like</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
-            {related.map((p) => (
-              <ProductCard key={p.id} product={p} />
-            ))}
-          </div>
+          <ProductGrid products={related} layout="grid" columns={4} />
         </section>
       )}
     </div>

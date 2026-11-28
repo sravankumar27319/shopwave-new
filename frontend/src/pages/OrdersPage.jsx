@@ -9,6 +9,8 @@ export default function OrdersPage() {
   const navigate = useNavigate();
 
   const [orders, setOrders] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, totalPages: 1 });
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -19,15 +21,16 @@ export default function OrdersPage() {
     }
 
     if (token) {
-      loadOrders();
+      loadOrders(page);
     }
-  }, [token, authLoading, isAuthenticated, navigate]);
+  }, [token, authLoading, isAuthenticated, navigate, page]);
 
-  const loadOrders = async () => {
+  const loadOrders = async (pageNum = 1) => {
     try {
       setLoading(true);
-      const res = await shopApi.getOrders(token);
+      const res = await shopApi.getOrders(token, pageNum);
       setOrders(res?.data?.orders || []);
+      setPagination(res?.data?.pagination || { page: pageNum, totalPages: 1 });
     } catch (err) {
       setError(err.message || "Failed to load orders.");
     } finally {
@@ -158,6 +161,30 @@ export default function OrdersPage() {
           );
         })}
       </div>
+
+      {pagination.totalPages > 1 && (
+        <div className="mt-8 flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={!pagination.hasPrevPage}
+            onClick={() => setPage((p) => p - 1)}
+            className="px-4 py-2 border border-stone-200 text-xs font-semibold disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <span className="px-3 py-2 text-xs text-stone-500">
+            Page {pagination.page} of {pagination.totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={!pagination.hasNextPage}
+            onClick={() => setPage((p) => p + 1)}
+            className="px-4 py-2 border border-stone-200 text-xs font-semibold disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   );
 }

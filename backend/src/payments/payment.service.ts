@@ -1,8 +1,14 @@
 import prisma from "../config/prisma.js";
+import config from "../config/index.js";
 import { AppError } from "../utils/AppError.js";
 import { logger } from "../utils/logger.js";
 import { getPaymentProvider } from "./providers/index.js";
 import emailService from "../email/email.service.js";
+import {
+  confirmReservationsForOrder,
+  releaseReservationsForOrder,
+  restoreStockForOrder,
+} from "../services/inventoryService.js";
 import type { VerifyPaymentInput } from "./payment.interface.js";
 
 export async function createPayment(userId: string, orderId: string) {
@@ -32,18 +38,68 @@ export async function createPayment(userId: string, orderId: string) {
     throw new AppError("Payment has already been completed for this order", 400);
   }
 
+  if (order.reservationExpiresAt && order.reservationExpiresAt < new Date()) {
+    await prisma.$transaction(async (tx) => {
+      await releaseReservationsForOrder(
+        tx,
+        order.id,
+        "Reservation expired before payment initiation",
+        userId,
+        "EXPIRED"
+      );
+      await tx.order.updateMany({
+        where: { id: order.id, status: "PENDING" },
+        data: { status: "CANCELLED" },
+      });
+      await tx.payment.updateMany({
+        where: { orderId: order.id, status: "PENDING" },
+        data: { status: "FAILED" },
+      });
+    });
+    throw new AppError(
+      "Your stock reservation has expired. Please place a new order.",
+      400
+    );
+  }
+
   const amount = Number(order.totalAmount);
   if (isNaN(amount) || amount <= 0) {
     throw new AppError("Invalid order amount", 400);
   }
 
   const provider = getPaymentProvider();
+  if (config.nodeEnv === "production" && provider.name === "mock") {
+    throw new AppError("Mock payment provider is disabled in production", 500);
+  }
+
+  // Idempotent reuse of an existing pending Razorpay/provider order
+  if (
+    order.payment?.providerOrderId &&
+    order.payment.provider === provider.name &&
+    order.payment.status === "PENDING"
+  ) {
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      amount,
+      amountPaise: Math.round(amount * 100),
+      currency: "INR",
+      provider: provider.name,
+      providerOrderId: order.payment.providerOrderId,
+      providerPaymentId: order.payment.providerPaymentId || order.payment.providerOrderId,
+      keyId:
+        provider.name === "razorpay"
+          ? process.env["RAZORPAY_KEY_ID"] || config.razorpayKeyId
+          : undefined,
+      expiresAt: order.reservationExpiresAt?.toISOString(),
+    };
+  }
 
   const session = await provider.createPaymentSession({
     orderId: order.id,
     orderNumber: order.orderNumber,
     amount,
-    currency: "USD",
+    currency: "INR",
     customer: {
       id: order.user.id,
       name: order.user.name,
@@ -51,18 +107,20 @@ export async function createPayment(userId: string, orderId: string) {
     },
   });
 
-  // Update payment record with provider and provider payment ID
+  // Update payment record with provider, providerOrderId, and providerPaymentId
   await prisma.payment.upsert({
     where: { orderId: order.id },
     create: {
       orderId: order.id,
       provider: session.provider,
+      providerOrderId: session.providerOrderId ?? null,
       providerPaymentId: session.providerPaymentId,
       amount: order.totalAmount,
       status: "PENDING",
     },
     update: {
       provider: session.provider,
+      providerOrderId: session.providerOrderId ?? null,
       providerPaymentId: session.providerPaymentId,
       status: "PENDING",
     },
@@ -79,9 +137,12 @@ export async function createPayment(userId: string, orderId: string) {
     orderId: order.id,
     orderNumber: order.orderNumber,
     amount,
-    currency: "USD",
+    amountPaise: session.amountPaise ?? Math.round(amount * 100),
+    currency: "INR",
     provider: session.provider,
+    providerOrderId: session.providerOrderId ?? null,
     providerPaymentId: session.providerPaymentId,
+    keyId: session.keyId,
     clientSecret: session.clientSecret,
     checkoutUrl: session.checkoutUrl,
     expiresAt: session.expiresAt,
@@ -163,22 +224,55 @@ export async function verifyPayment(
   }
 
   const provider = getPaymentProvider(input.provider ?? order.payment?.provider ?? undefined);
+  if (config.nodeEnv === "production" && provider.name === "mock") {
+    throw new AppError("Mock payment provider is disabled in production", 500);
+  }
 
   const verification = await provider.verifyPayment({
     orderId: order.id,
+    providerOrderId: input.providerOrderId ?? order.payment?.providerOrderId ?? undefined,
     providerPaymentId: input.providerPaymentId ?? order.payment?.providerPaymentId ?? undefined,
     signature: input.signature,
     payload: input.payload,
   });
 
+  if (
+    verification.success &&
+    verification.amount > 0 &&
+    Math.abs(verification.amount - Number(order.totalAmount)) > 0.01
+  ) {
+    throw new AppError("Verified payment amount does not match order total", 400);
+  }
+
+  if (verification.status === "PENDING") {
+    return {
+      success: false,
+      message: verification.error || "Payment verification is pending",
+      status: "PENDING",
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+    };
+  }
+
   if (!verification.success || verification.status !== "SUCCESS") {
-    // Record payment failure in database
-    await prisma.payment.updateMany({
-      where: { orderId: order.id },
-      data: {
-        status: "FAILED",
-        providerPaymentId: verification.providerPaymentId || order.payment?.providerPaymentId || null,
-      },
+    // Record payment failure and release reserved stock atomically
+    await prisma.$transaction(async (tx) => {
+      await tx.payment.updateMany({
+        where: { orderId: order.id },
+        data: {
+          status: "FAILED",
+          failureReason: verification.error || "Payment verification failed",
+          method: verification.method ?? null,
+          providerPaymentId:
+            verification.providerPaymentId || order.payment?.providerPaymentId || null,
+        },
+      });
+      await releaseReservationsForOrder(
+        tx,
+        order.id,
+        verification.error || "Payment verification failed",
+        userId
+      );
     });
 
     logger.warn("Payment verification failed", {
@@ -187,21 +281,18 @@ export async function verifyPayment(
       error: verification.error,
     });
 
-    // Send payment failure email (asynchronously)
+    // Send payment failure email via outbox (non-blocking, deduplicated)
     emailService
-      .sendPaymentFailureEmail({
-        customerName: order.user.name,
-        customerEmail: order.user.email,
-        orderNumber: order.orderNumber,
-        paymentAmount: Number(order.totalAmount),
-        reason: verification.error,
-      })
-      .catch((err) => {
-        logger.error("Failed to dispatch payment failure email", {
+      .dispatchOrderEmailWithOutbox(order.id, "PAYMENT_FAILED", order.user.email, () =>
+        emailService.sendPaymentFailureEmail({
+          customerName: order.user.name,
+          customerEmail: order.user.email,
           orderNumber: order.orderNumber,
-          error: err.message,
-        });
-      });
+          paymentAmount: Number(order.totalAmount),
+          reason: verification.error,
+        })
+      )
+      .catch(() => {});
 
     return {
       success: false,
@@ -221,14 +312,18 @@ export async function verifyPayment(
         create: {
           orderId: order.id,
           provider: provider.name,
+          providerOrderId: verification.providerOrderId ?? order.payment?.providerOrderId ?? null,
           providerPaymentId: verification.providerPaymentId,
+          method: verification.method ?? null,
           signature: verification.signature ?? null,
           amount: order.totalAmount,
           status: "SUCCESS",
         },
         update: {
           providerPaymentId: verification.providerPaymentId,
+          method: verification.method ?? null,
           signature: verification.signature ?? null,
+          failureReason: null,
           status: "SUCCESS",
         },
       });
@@ -242,6 +337,18 @@ export async function verifyPayment(
           address: true,
           items: true,
           payment: true,
+        },
+      });
+
+      // Convert reserved stock to sold stock atomically
+      await confirmReservationsForOrder(tx, order.id, userId);
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: order.id,
+          status: "CONFIRMED",
+          note: `Payment verified via ${provider.name}`,
+          actorId: userId,
         },
       });
 
@@ -259,36 +366,49 @@ export async function verifyPayment(
     providerPaymentId: verification.providerPaymentId,
   });
 
-  // DISPATCH CONFIRMATION EMAIL POST-COMMIT — awaited so we can report actual delivery status
+  // DISPATCH CONFIRMATION EMAIL POST-COMMIT VIA OUTBOX — deduplicated
   let emailSent = false;
   try {
-    const emailResult = await emailService.sendOrderConfirmationEmail({
-      customerName: verifiedOrder.user.name,
-      customerEmail: verifiedOrder.user.email,
-      orderNumber: verifiedOrder.orderNumber,
-      orderDate: verifiedOrder.createdAt,
-      items: verifiedOrder.items.map((item) => ({
-        productName: item.productName,
-        quantity: item.quantity,
-        unitPrice: Number(item.unitPrice),
-        subtotal: Number(item.subtotal),
-      })),
-      subtotal: Number(verifiedOrder.subtotal),
-      shippingAmount: Number(verifiedOrder.shippingAmount),
-      taxAmount: Number(verifiedOrder.taxAmount),
-      totalAmount: Number(verifiedOrder.totalAmount),
-      address: {
-        fullName: verifiedOrder.address.fullName,
-        addressLine1: verifiedOrder.address.addressLine1,
-        addressLine2: verifiedOrder.address.addressLine2 ?? undefined,
-        city: verifiedOrder.address.city,
-        state: verifiedOrder.address.state,
-        postalCode: verifiedOrder.address.postalCode,
-        country: verifiedOrder.address.country,
-      },
-      paymentStatus: "SUCCESS",
-      orderStatus: "CONFIRMED",
-    });
+    const emailResult = await emailService.dispatchOrderEmailWithOutbox(
+      verifiedOrder.id,
+      "PAYMENT_SUCCESS",
+      verifiedOrder.user.email,
+      () =>
+        emailService.sendOrderConfirmationEmail({
+          customerName: verifiedOrder.user.name,
+          customerEmail: verifiedOrder.user.email,
+          orderNumber: verifiedOrder.orderNumber,
+          orderDate: verifiedOrder.createdAt,
+          items: verifiedOrder.items.map((item) => ({
+            productName: item.productName,
+            sku: item.sku,
+            imageUrl: item.imageUrl,
+            quantity: item.quantity,
+            unitPrice: Number(item.unitPrice),
+            discountAmount: Number(item.discountAmount ?? 0),
+            subtotal: Number(item.subtotal),
+          })),
+          subtotal: Number(verifiedOrder.subtotal),
+          discountAmount: Number(verifiedOrder.discountAmount ?? 0),
+          discountCode: verifiedOrder.discountCode,
+          shippingAmount: Number(verifiedOrder.shippingAmount),
+          taxAmount: Number(verifiedOrder.taxAmount),
+          totalAmount: Number(verifiedOrder.totalAmount),
+          providerPaymentId: verification.providerPaymentId,
+          paymentMethod: verification.method,
+          address: {
+            fullName: verifiedOrder.address.fullName,
+            addressLine1: verifiedOrder.address.addressLine1,
+            addressLine2: verifiedOrder.address.addressLine2 ?? undefined,
+            city: verifiedOrder.address.city,
+            state: verifiedOrder.address.state,
+            postalCode: verifiedOrder.address.postalCode,
+            country: verifiedOrder.address.country,
+          },
+          paymentStatus: "SUCCESS",
+          orderStatus: "CONFIRMED",
+        })
+    );
     emailSent = emailResult.success === true;
     if (emailSent) {
       logger.info("Order confirmation email dispatched successfully", {
@@ -346,9 +466,17 @@ export async function failPayment(
     throw new AppError("Cannot fail an already successful payment", 400);
   }
 
-  await prisma.payment.updateMany({
-    where: { orderId: order.id },
-    data: { status: "FAILED" },
+  await prisma.$transaction(async (tx) => {
+    await tx.payment.updateMany({
+      where: { orderId: order.id },
+      data: { status: "FAILED" },
+    });
+    await releaseReservationsForOrder(
+      tx,
+      order.id,
+      reason || "Payment failed or cancelled by user",
+      userId
+    );
   });
 
   logger.warn("Payment marked as failed", {
@@ -385,12 +513,20 @@ export async function handleWebhook(
   signature: string,
   parsedBody: any
 ) {
-  const webhookSecret =
-    process.env["PAYMENT_WEBHOOK_SECRET"] ||
-    process.env["PAYMENT_MOCK_SECRET"] ||
-    "shopwave-mock-secret-key";
-
   const provider = getPaymentProvider();
+  const webhookSecret =
+    provider.name === "razorpay"
+      ? process.env["RAZORPAY_WEBHOOK_SECRET"] || config.razorpayWebhookSecret
+      : process.env["PAYMENT_WEBHOOK_SECRET"] ||
+        process.env["PAYMENT_MOCK_SECRET"] ||
+        "shopwave-mock-secret-key";
+
+  if (provider.name === "razorpay" && !webhookSecret) {
+    throw new AppError("RAZORPAY_WEBHOOK_SECRET is not configured", 500);
+  }
+  if (config.nodeEnv === "production" && provider.name === "mock") {
+    throw new AppError("Mock payment provider is disabled in production", 500);
+  }
 
   const isSignatureValid = provider.verifyWebhookSignature(
     rawBody,
@@ -406,12 +542,40 @@ export async function handleWebhook(
   }
 
   const event = provider.parseWebhookEvent(parsedBody);
+  const webhookEventId = String(
+    parsedBody?.id ||
+      parsedBody?.eventId ||
+      `${provider.name}:${event.eventType}:${event.orderId}:${event.providerPaymentId}`
+  );
+
+  // Deduplicate webhook events using unique constraint
+  const alreadyProcessed = await prisma.webhookEvent.findUnique({
+    where: { eventId: webhookEventId },
+  });
+  if (alreadyProcessed) {
+    logger.info("Duplicate webhook event ignored", { eventId: webhookEventId });
+    return { received: true, status: "IDEMPOTENT_DUPLICATE" };
+  }
 
   logger.info("Webhook event received and verified", {
+    eventId: webhookEventId,
     eventType: event.eventType,
     orderId: event.orderId,
     providerPaymentId: event.providerPaymentId,
   });
+
+  try {
+    await prisma.webhookEvent.create({
+      data: {
+        provider: provider.name,
+        eventId: webhookEventId,
+        eventType: event.eventType,
+        orderId: event.orderId || null,
+      },
+    });
+  } catch {
+    return { received: true, status: "IDEMPOTENT_DUPLICATE" };
+  }
 
   if (event.eventType === "payment.succeeded") {
     const order = await prisma.order.findFirst({
@@ -419,6 +583,9 @@ export async function handleWebhook(
         OR: [
           { id: event.orderId },
           { orderNumber: event.orderId },
+          ...(event.providerOrderId
+            ? [{ payment: { providerOrderId: event.providerOrderId } }]
+            : []),
           { payment: { providerPaymentId: event.providerPaymentId } },
         ],
       },
@@ -467,7 +634,7 @@ export async function handleWebhook(
           },
         });
 
-        return tx.order.update({
+        const confirmedOrder = await tx.order.update({
           where: { id: order.id },
           data: { status: "CONFIRMED" },
           include: {
@@ -477,6 +644,9 @@ export async function handleWebhook(
             payment: true,
           },
         });
+
+        await confirmReservationsForOrder(tx, order.id, order.userId);
+        return confirmedOrder;
       },
       {
         maxWait: 15000,
@@ -484,41 +654,42 @@ export async function handleWebhook(
       }
     );
 
-    // Post-commit email dispatch
+    // Post-commit email dispatch via outbox (deduplicated against frontend verifyPayment)
     emailService
-      .sendOrderConfirmationEmail({
-        customerName: confirmedOrder.user.name,
-        customerEmail: confirmedOrder.user.email,
-        orderNumber: confirmedOrder.orderNumber,
-        orderDate: confirmedOrder.createdAt,
-        items: confirmedOrder.items.map((item) => ({
-          productName: item.productName,
-          quantity: item.quantity,
-          unitPrice: Number(item.unitPrice),
-          subtotal: Number(item.subtotal),
-        })),
-        subtotal: Number(confirmedOrder.subtotal),
-        shippingAmount: Number(confirmedOrder.shippingAmount),
-        taxAmount: Number(confirmedOrder.taxAmount),
-        totalAmount: Number(confirmedOrder.totalAmount),
-        address: {
-          fullName: confirmedOrder.address.fullName,
-          addressLine1: confirmedOrder.address.addressLine1,
-          addressLine2: confirmedOrder.address.addressLine2,
-          city: confirmedOrder.address.city,
-          state: confirmedOrder.address.state,
-          postalCode: confirmedOrder.address.postalCode,
-          country: confirmedOrder.address.country,
-        },
-        paymentStatus: "SUCCESS",
-        orderStatus: "CONFIRMED",
-      })
-      .catch((err) => {
-        logger.error("Non-blocking error sending confirmation email from webhook", {
-          orderNumber: confirmedOrder.orderNumber,
-          error: err.message,
-        });
-      });
+      .dispatchOrderEmailWithOutbox(
+        confirmedOrder.id,
+        "PAYMENT_SUCCESS",
+        confirmedOrder.user.email,
+        () =>
+          emailService.sendOrderConfirmationEmail({
+            customerName: confirmedOrder.user.name,
+            customerEmail: confirmedOrder.user.email,
+            orderNumber: confirmedOrder.orderNumber,
+            orderDate: confirmedOrder.createdAt,
+            items: confirmedOrder.items.map((item) => ({
+              productName: item.productName,
+              quantity: item.quantity,
+              unitPrice: Number(item.unitPrice),
+              subtotal: Number(item.subtotal),
+            })),
+            subtotal: Number(confirmedOrder.subtotal),
+            shippingAmount: Number(confirmedOrder.shippingAmount),
+            taxAmount: Number(confirmedOrder.taxAmount),
+            totalAmount: Number(confirmedOrder.totalAmount),
+            address: {
+              fullName: confirmedOrder.address.fullName,
+              addressLine1: confirmedOrder.address.addressLine1,
+              addressLine2: confirmedOrder.address.addressLine2,
+              city: confirmedOrder.address.city,
+              state: confirmedOrder.address.state,
+              postalCode: confirmedOrder.address.postalCode,
+              country: confirmedOrder.address.country,
+            },
+            paymentStatus: "SUCCESS",
+            orderStatus: "CONFIRMED",
+          })
+      )
+      .catch(() => {});
 
     return { received: true, status: "SUCCESS" };
   }
@@ -529,6 +700,9 @@ export async function handleWebhook(
         OR: [
           { id: event.orderId },
           { orderNumber: event.orderId },
+          ...(event.providerOrderId
+            ? [{ payment: { providerOrderId: event.providerOrderId } }]
+            : []),
           { payment: { providerPaymentId: event.providerPaymentId } },
         ],
       },
@@ -539,9 +713,16 @@ export async function handleWebhook(
     });
 
     if (order && order.payment?.status !== "SUCCESS") {
-      await prisma.payment.updateMany({
-        where: { orderId: order.id },
-        data: { status: "FAILED" },
+      await prisma.$transaction(async (tx) => {
+        await tx.payment.updateMany({
+          where: { orderId: order.id },
+          data: { status: "FAILED" },
+        });
+        await releaseReservationsForOrder(
+          tx,
+          order.id,
+          event.reason || "Webhook payment failed"
+        );
       });
 
       emailService
@@ -593,14 +774,11 @@ export async function handleWebhook(
           data: { status: "CANCELLED" },
         });
 
-        for (const item of payment.order.items) {
-          if (item.productId) {
-            await tx.product.update({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } },
-            });
-          }
-        }
+        await restoreStockForOrder(
+          tx,
+          payment.orderId,
+          event.reason || "Refund processed via webhook"
+        );
       });
 
       emailService
@@ -683,7 +861,10 @@ export async function processRefund(
   await prisma.$transaction(async (tx) => {
     await tx.payment.update({
       where: { id: payment.id },
-      data: { status: "REFUNDED" },
+      data: {
+        status: "REFUNDED",
+        refundedAmount: payment.amount,
+      },
     });
 
     await tx.order.update({
@@ -691,15 +872,21 @@ export async function processRefund(
       data: { status: "CANCELLED" },
     });
 
-    // Restore stock if order is cancelled upon refund
-    for (const item of payment.order.items) {
-      if (item.productId) {
-        await tx.product.update({
-          where: { id: item.productId },
-          data: { stock: { increment: item.quantity } },
-        });
-      }
-    }
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: payment.orderId,
+        status: "CANCELLED",
+        note: reason ? `Refunded: ${reason}` : "Payment refunded",
+        actorId: userId,
+      },
+    });
+
+    await restoreStockForOrder(
+      tx,
+      payment.orderId,
+      reason || "Order refunded",
+      userId
+    );
   });
 
   logger.info("Refund processed successfully and committed", {

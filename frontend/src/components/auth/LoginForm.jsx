@@ -48,12 +48,12 @@ export default function LoginForm({ onSuccess }) {
     setGeneralError("");
 
     try {
-      await login({
+      const data = await login({
         email: formData.email.trim(),
         password: formData.password,
       });
       if (onSuccess) {
-        onSuccess();
+        onSuccess(data?.user);
       }
     } catch (err) {
       setGeneralError(err.message || "Email or password is incorrect.");

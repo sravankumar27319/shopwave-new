@@ -1,14 +1,20 @@
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import LoginForm from "../components/auth/LoginForm";
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
 
-  const from = location.state?.from || "/";
+  const redirectParam = searchParams.get("redirect");
+  const explicitFrom =
+    (redirectParam && redirectParam.startsWith("/") ? redirectParam : null) ||
+    location.state?.from ||
+    null;
 
-  const handleSuccess = () => {
-    navigate(from, { replace: true });
+  const handleSuccess = (loggedInUser) => {
+    const target = explicitFrom || (loggedInUser?.role === "ADMIN" ? "/admin" : "/");
+    navigate(target, { replace: true });
   };
 
   return (

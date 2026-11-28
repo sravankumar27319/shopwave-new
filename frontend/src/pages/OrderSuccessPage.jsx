@@ -33,7 +33,17 @@ export default function OrderSuccessPage() {
     try {
       setLoading(true);
       const res = await shopApi.getOrderById(orderId, token);
-      setOrder(res?.data);
+      const loaded = res?.data;
+      const payStatus = loaded?.payment?.status || loaded?.paymentStatus;
+      if (payStatus === "PENDING") {
+        navigate(`/payment-pending/${orderId}`, { replace: true });
+        return;
+      }
+      if (payStatus === "FAILED") {
+        navigate(`/payment-failed/${orderId}`, { replace: true });
+        return;
+      }
+      setOrder(loaded);
     } catch (err) {
       setError(err.message || "Failed to load order details.");
     } finally {

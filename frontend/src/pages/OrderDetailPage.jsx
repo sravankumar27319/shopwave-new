@@ -24,6 +24,9 @@ export default function OrderDetailPage() {
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const [returnModalOpen, setReturnModalOpen] = useState(false);
+  const [returnReason, setReturnReason] = useState("");
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
 
@@ -70,7 +73,27 @@ export default function OrderDetailPage() {
     }
   };
 
+  const handleRequestReturn = async (e) => {
+    e.preventDefault();
+    if (!returnReason.trim() || returning) return;
+    setActionError("");
+    setActionSuccess("");
+    setReturning(true);
+    try {
+      const res = await shopApi.requestOrderReturn(order.id, returnReason.trim(), token);
+      setOrder(res?.data);
+      setReturnModalOpen(false);
+      setReturnReason("");
+      setActionSuccess("Return request submitted successfully.");
+    } catch (err) {
+      setActionError(err.message || "Failed to submit return request.");
+    } finally {
+      setReturning(false);
+    }
+  };
+
   const isCancelable = order && (order.status === "PENDING" || order.status === "CONFIRMED");
+  const isReturnable = order && order.status === "DELIVERED";
 
   if (loading || authLoading) {
     return (
@@ -152,6 +175,15 @@ export default function OrderDetailPage() {
             Cancel Order
           </button>
         )}
+        {isReturnable && (
+          <button
+            type="button"
+            onClick={() => setReturnModalOpen(true)}
+            className="border border-amber-400 text-amber-800 px-5 py-2.5 text-xs font-semibold hover:bg-amber-50 transition-colors flex items-center justify-center gap-1.5 self-start sm:self-auto"
+          >
+            Request Return
+          </button>
+        )}
       </div>
 
       {actionSuccess && (
@@ -175,7 +207,8 @@ export default function OrderDetailPage() {
             Order Status Progression
           </h3>
 
-          <div className="grid grid-cols-5 gap-2 text-center text-xs">
+          <div className="overflow-x-auto">
+            <div className="grid grid-cols-5 gap-2 text-center text-xs min-w-[380px]">
             {steps.map((step, idx) => {
               const isPastOrCurrent = currentStepIdx >= idx;
               const isCurrent = currentStepIdx === idx;
@@ -196,6 +229,7 @@ export default function OrderDetailPage() {
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       )}
@@ -283,6 +317,12 @@ export default function OrderDetailPage() {
                 <span>Subtotal:</span>
                 <span className="font-medium text-stone-900">₹{Number(order.subtotal).toFixed(2)}</span>
               </div>
+              {Number(order.discountAmount) > 0 && (
+                <div className="flex justify-between text-green-700">
+                  <span>Discount {order.discountCode ? `(${order.discountCode})` : ""}:</span>
+                  <span className="font-medium">-₹{Number(order.discountAmount).toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-stone-600">
                 <span>Shipping:</span>
                 <span className="font-medium text-stone-900">
@@ -305,9 +345,77 @@ export default function OrderDetailPage() {
                 {order.payment?.status || order.paymentStatus || "PENDING"}
               </span>
             </div>
+
+            {(order.carrier || order.trackingNumber) && (
+              <div className="pt-2 border-t border-stone-200/80 text-xs space-y-1">
+                <span className="text-stone-500 block">Shipment Tracking:</span>
+                <span className="font-mono font-semibold text-stone-900">
+                  {order.carrier} · {order.trackingNumber}
+                </span>
+              </div>
+            )}
           </div>
+
+          {order.statusHistory?.length > 0 && (
+            <div className="bg-white border border-stone-200 p-6 rounded-xs space-y-3">
+              <h4 className="text-xs font-semibold text-stone-900 uppercase tracking-wider">
+                Order Timeline
+              </h4>
+              <div className="space-y-2 text-xs">
+                {order.statusHistory.map((h) => (
+                  <div key={h.id} className="border-l-2 border-amber-600 pl-3 py-0.5">
+                    <p className="font-semibold text-stone-900">{h.status}</p>
+                    {h.note && <p className="text-stone-600">{h.note}</p>}
+                    <p className="text-[10px] text-stone-400">
+                      {new Date(h.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      {returnModalOpen && (
+        <div className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4">
+          <div className="bg-white max-w-md w-full p-6 rounded-xs shadow-xl space-y-4">
+            <h3 className="font-display text-xl text-stone-900">Request Order Return</h3>
+            <form onSubmit={handleRequestReturn} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-stone-700 mb-1">
+                  Reason for Return *
+                </label>
+                <textarea
+                  required
+                  minLength={5}
+                  rows={3}
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  placeholder="Describe why you would like to return this order..."
+                  className="w-full border border-stone-300 p-2.5 focus:outline-none focus:border-stone-900"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReturnModalOpen(false)}
+                  className="px-4 py-2 border border-stone-200 text-stone-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={returning}
+                  className="px-5 py-2 bg-stone-900 text-white font-semibold hover:bg-amber-700 disabled:opacity-50"
+                >
+                  {returning ? "Submitting..." : "Submit Return Request"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

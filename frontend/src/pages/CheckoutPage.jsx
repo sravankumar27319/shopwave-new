@@ -36,6 +36,14 @@ export default function CheckoutPage() {
   const [paymentSession, setPaymentSession] = useState(null);
   const [processingPayment, setProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState("");
+  const [availability, setAvailability] = useState({});
+  const [promoCode, setPromoCode] = useState("");
+  const [appliedPromo, setAppliedPromo] = useState("");
+  const [idempotencyKey] = useState(() =>
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+  );
 
   // New Address Form State
   const [addressForm, setAddressForm] = useState({
@@ -64,6 +72,25 @@ export default function CheckoutPage() {
       loadAddresses();
     }
   }, [authLoading, isAuthenticated, token]);
+
+  // Revalidate cart stock availability
+  useEffect(() => {
+    if (cart.length === 0) return;
+    const ids = [...new Set(cart.map((i) => i.slug || i.id).filter(Boolean))];
+    if (ids.length === 0) return;
+    shopApi
+      .checkBatchAvailability(ids)
+      .then((res) => {
+        if (res?.data) setAvailability(res.data);
+      })
+      .catch(() => {});
+  }, [cart]);
+
+  const hasUnavailableItems = cart.some((item) => {
+    const info = availability[item.id] || availability[item.slug];
+    if (!info) return false;
+    return !info.inStock || !info.isActive || item.qty > info.availableStock;
+  });
 
   const loadAddresses = async () => {
     try {
@@ -133,11 +160,13 @@ export default function CheckoutPage() {
     }
   };
 
-  // Calculations
+  // Calculations (preview only — authoritative totals are computed on backend)
   const subtotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
-  const shipping = subtotal >= 999 ? 0 : 99;
-  const estimatedTax = Math.round(subtotal * 0.05 * 100) / 100;
-  const total = subtotal + shipping + estimatedTax;
+  const discountAmount = appliedPromo === "WAVE10" ? Math.round(subtotal * 0.1 * 100) / 100 : 0;
+  const discountedSubtotal = Math.max(0, subtotal - discountAmount);
+  const shipping = discountedSubtotal >= 999 ? 0 : 99;
+  const estimatedTax = Math.round(discountedSubtotal * 0.05 * 100) / 100;
+  const total = Math.round((discountedSubtotal + shipping + estimatedTax) * 100) / 100;
 
   // Step 1: Create Order & Open Payment Gateway
   const handleProceedToPayment = async () => {
@@ -154,11 +183,12 @@ export default function CheckoutPage() {
     setSubmittingOrder(true);
 
     try {
-      // Sync items to backend checkout
+      // Sync items to backend checkout with idempotency key
       const checkoutPayload = {
         addressId: selectedAddressId,
+        idempotencyKey,
+        ...(appliedPromo ? { discountCode: appliedPromo } : {}),
         items: cart.map((i) => ({
-          // Use the product slug (matches backend DB slug) instead of the numeric local ID
           productId: i.slug || String(i.id),
           quantity: i.qty,
         })),
@@ -173,10 +203,84 @@ export default function CheckoutPage() {
 
       // Initialize Payment Session
       const paymentRes = await shopApi.createPayment(order.id, token);
-      setPaymentSession(paymentRes?.data);
+      const session = paymentRes?.data;
+      setPaymentSession(session);
 
-      // Open Mock Payment Modal
-      setPaymentModalOpen(true);
+      if (session?.provider === "razorpay") {
+        if (typeof window.Razorpay !== "function") {
+          throw new Error("Razorpay Checkout script failed to load. Please refresh and try again.");
+        }
+
+        const rzp = new window.Razorpay({
+          key: session.keyId,
+          amount: session.amountPaise,
+          currency: session.currency || "INR",
+          name: "ShopWave",
+          description: `Order #${order.orderNumber}`,
+          order_id: session.providerOrderId,
+          prefill: {
+            name: user?.name || "",
+            email: user?.email || "",
+          },
+          theme: { color: "#1c1917" },
+          handler: async (response) => {
+            setProcessingPayment(true);
+            setErrorMessage("");
+            try {
+              const verifyRes = await shopApi.verifyPayment(
+                {
+                  orderId: order.id,
+                  providerOrderId: response.razorpay_order_id,
+                  providerPaymentId: response.razorpay_payment_id,
+                  signature: response.razorpay_signature,
+                  provider: "razorpay",
+                },
+                token
+              );
+
+              if (verifyRes?.success) {
+                dispatch({ type: "CLEAR" });
+                navigate(`/order-success/${order.id}`, {
+                  state: {
+                    emailSent: verifyRes.data?.emailSent === true,
+                    customerEmail: verifyRes.data?.customerEmail || user?.email,
+                  },
+                });
+              } else if (verifyRes?.data?.status === "PENDING") {
+                navigate(`/payment-pending/${order.id}`);
+              } else {
+                navigate(`/payment-failed/${order.id}`, {
+                  state: { reason: verifyRes?.message || "Payment verification failed." },
+                });
+              }
+            } catch (verifyErr) {
+              navigate(`/payment-pending/${order.id}`, {
+                state: { reason: verifyErr.message },
+              });
+            } finally {
+              setProcessingPayment(false);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              setErrorMessage(
+                "Payment popup was closed before completion. Your order is still pending — you can retry payment anytime."
+              );
+            },
+          },
+        });
+
+        rzp.on("payment.failed", async (resp) => {
+          const reason = resp?.error?.description || "Payment was declined by Razorpay.";
+          await shopApi.failPayment({ orderId: order.id, reason }, token).catch(() => {});
+          navigate(`/payment-failed/${order.id}`, { state: { reason } });
+        });
+
+        rzp.open();
+      } else {
+        // Non-production mock payment modal
+        setPaymentModalOpen(true);
+      }
     } catch (err) {
       setErrorMessage(err.message || "Failed to initiate checkout. Please try again.");
     } finally {
@@ -435,6 +539,12 @@ export default function CheckoutPage() {
                 <span>Subtotal</span>
                 <span className="font-medium text-stone-900">₹{subtotal.toLocaleString()}</span>
               </div>
+              {discountAmount > 0 && (
+                <div className="flex justify-between text-green-700">
+                  <span>Promo ({appliedPromo})</span>
+                  <span className="font-medium">-₹{discountAmount.toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-stone-600">
                 <span>Delivery Shipping</span>
                 <span className={shipping === 0 ? "text-green-600 font-medium" : "font-medium text-stone-900"}>
@@ -451,9 +561,29 @@ export default function CheckoutPage() {
               </div>
             </div>
 
+            {/* Promo code input */}
+            <div className="mt-4 pt-4 border-t border-stone-200">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value)}
+                  placeholder="Promo code (e.g. WAVE10)"
+                  className="flex-1 border border-stone-300 px-3 py-1.5 text-xs bg-white focus:outline-none focus:border-stone-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAppliedPromo(promoCode.trim().toUpperCase())}
+                  className="px-3 py-1.5 border border-stone-900 text-xs font-semibold text-stone-900 hover:bg-stone-900 hover:text-white transition-colors"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+
             <button
               type="button"
-              disabled={submittingOrder || addresses.length === 0}
+              disabled={submittingOrder || addresses.length === 0 || hasUnavailableItems}
               onClick={handleProceedToPayment}
               className="w-full bg-stone-900 text-white py-3.5 mt-6 text-sm font-semibold hover:bg-amber-700 transition-colors flex items-center justify-center gap-2 disabled:bg-stone-300 disabled:cursor-not-allowed shadow-sm"
             >
@@ -550,7 +680,7 @@ export default function CheckoutPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-stone-700 mb-1">City *</label>
                   <input

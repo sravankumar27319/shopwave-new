@@ -155,6 +155,17 @@ export default function Navbar() {
                         My Orders
                       </Link>
 
+                      {user?.role === "ADMIN" && (
+                        <Link
+                          to="/admin"
+                          onClick={() => setUserDropdownOpen(false)}
+                          className="w-full text-left px-4 py-2.5 text-xs text-amber-700 font-medium hover:bg-stone-50 flex items-center gap-2 transition-colors border-b border-stone-100"
+                        >
+                          <Package size={14} className="text-amber-600" />
+                          Admin Dashboard
+                        </Link>
+                      )}
+
                       <button
                         onClick={handleLogout}
                         className="w-full text-left px-4 py-2.5 text-xs text-stone-700 hover:bg-stone-50 hover:text-stone-900 flex items-center gap-2 transition-colors"
@@ -257,6 +268,17 @@ export default function Navbar() {
                     <Package size={14} />
                     My Orders
                   </Link>
+
+                  {user?.role === "ADMIN" && (
+                    <Link
+                      to="/admin/products"
+                      onClick={() => setMobileOpen(false)}
+                      className="py-2 text-xs text-amber-700 font-medium tracking-wide uppercase flex items-center gap-1.5"
+                    >
+                      <Package size={14} />
+                      Admin Products
+                    </Link>
+                  )}
 
                   <button
                     onClick={handleLogout}

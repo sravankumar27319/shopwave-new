@@ -15,8 +15,11 @@ export interface SendEmailOptions {
 
 export interface OrderItemEmailData {
   productName: string;
+  sku?: string | null | undefined;
+  imageUrl?: string | null | undefined;
   quantity: number;
   unitPrice: number;
+  discountAmount?: number | undefined;
   subtotal: number;
 }
 
@@ -37,12 +40,42 @@ export interface OrderConfirmationEmailData {
   orderDate: Date | string;
   items: OrderItemEmailData[];
   subtotal: number;
+  discountAmount?: number | undefined;
+  discountCode?: string | null | undefined;
   shippingAmount: number;
   taxAmount: number;
   totalAmount: number;
   address: AddressEmailData;
   paymentStatus: string;
   orderStatus: string;
+  providerPaymentId?: string | null | undefined;
+  paymentMethod?: string | null | undefined;
+  trackingUrl?: string | undefined;
+}
+
+export interface WelcomeEmailData {
+  customerName: string;
+  customerEmail: string;
+  verificationUrl?: string | undefined;
+}
+
+export interface PaymentPendingEmailData {
+  customerName: string;
+  customerEmail: string;
+  orderNumber: string;
+  totalAmount: number;
+  items: OrderItemEmailData[];
+  orderUrl?: string | undefined;
+}
+
+export interface OrderStatusEmailData {
+  customerName: string;
+  customerEmail: string;
+  orderNumber: string;
+  newStatus: string;
+  trackingNumber?: string | null | undefined;
+  carrier?: string | null | undefined;
+  orderUrl?: string | undefined;
 }
 
 export interface PaymentSuccessEmailData {
