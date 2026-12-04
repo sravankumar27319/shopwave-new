@@ -7,7 +7,6 @@ The project is architected with an independent frontend and backend, supporting 
 ## 🌐 Live Application
 
 * **Frontend:** https://shopwave-new.vercel.app/
-* **Backend API:** https://shopwave-new.onrender.com
 * **GitHub Repository:** https://github.com/sravankumar27319/shopwave-new
 
 ---
@@ -253,7 +252,7 @@ VITE_API_URL=http://localhost:5000
 For production:
 
 ```env
-VITE_API_URL=https://shopwave-new.onrender.com
+VITE_API_URL=<BACKEND_API_URL>
 ```
 
 ## Backend (`backend/.env`)
@@ -420,7 +419,19 @@ Performance & load tests are located in `performance-tests/` (smoke, load, stres
 | Transactional SMTP Emails     | ✅ Implemented |
 | Cloudinary Image Uploads      | ✅ Implemented |
 | Docker & Vercel Serverless    | ✅ Configured  |
+| GitHub Actions CI & Docker    | ✅ Configured  |
 | Load & Concurrency Tests      | ✅ Included    |
+
+---
+
+# 🔄 GitHub Actions CI/CD
+
+ShopWave uses **GitHub Actions** with separated CI and Docker build workflows:
+
+* **CI Pipeline (`.github/workflows/ci.yml`):** Runs on pushes to `main` / `development` and pull requests to `main` — validates frontend build & audit, backend TypeScript build, Prisma migrations & inventory concurrency tests against a `postgres:16-alpine` service container, Razorpay unit tests, and `docker-compose.yml` syntax.
+* **Docker Build Pipeline (`.github/workflows/docker-build.yml`):** Builds `backend` and `frontend` multi-stage Docker images in parallel using Buildx + GitHub Actions cache, tagging images with `${{ github.sha }}` (and `:latest` on `main` pushes).
+
+See [docs/CI_CD_GUIDE.md](docs/CI_CD_GUIDE.md) for full architecture, secrets setup, monitoring, and troubleshooting.
 
 ---
 
